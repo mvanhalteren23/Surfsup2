@@ -302,7 +302,7 @@ func _guide(dt: float) -> void:
 			elif sim.tau > 0.3 and not sim.in_tube and lineup.wave.hollow_at(sim.pos.z) > 0.25:
 				hud.hint("Lip's throwing. Stay low")
 			elif not sim.in_tube and sim.tau > -2.4 and lineup.wave.hollow_at(sim.pos.z + 9.0) > 0.7 and sim.weight > -0.3:
-				hud.hint("Tube section! Go straight and hold LOAD to stall")
+				hud.hint("Tube ahead! Go straight, hold LOAD")
 			elif sim.tau < -4.2 and sim.ride_time > 2.5:
 				hud.hint("Too far ahead. Cut back to the pocket")
 			elif _coached <= 3 and sim.ride_time < 4.0:

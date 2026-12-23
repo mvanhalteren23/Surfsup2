@@ -32,6 +32,7 @@ func _initialize() -> void:
 		"6_drive_pop": [func(): ride(40, -1.0, 9, 0.5), func(s): s.stick = Vector2(0, 0.6); s.weight = 1.0 if c < 40 else (-1.0 if c < 75 else 0.0), 10, 11],
 		"7_air": [func(): ride(40, -1.2, 11, 0.5), func(s): s.stick = Vector2.ZERO if s.mode == BoardSim.Mode.AIR or c > 95 else (Vector2(-0.9, 0.5) if c < 42 else Vector2(0.95, 0.35)), 72, 10],
 		"8_tube": [func(): ride(135, -0.8, 9, 0.4), func(s): s.stick = Vector2.ZERO; s.weight = -0.7 if s.tau < 0.5 else 0.3, 120, 12],
+		"0_face": [func(): sit(), func(s): s.stick = Vector2.ZERO, 30, 24],
 		"9_wipeout": [func(): ride(40, -1.0, 9, 0.6), func(s): if c == 12: s.wipe("TEST"), 8, 9],
 	}
 func sit() -> void:
@@ -77,6 +78,8 @@ func _process(_d: float) -> bool:
 	var t: Vector3 = g.sim.pos + g.sim.normal * 0.6
 	var from := Vector3(5.6, 1.5, -3.6)
 	if g.sim.mode == BoardSim.Mode.WAIT: from = Vector3(5.0, 1.8, -4.0)
+	if cur == "0_face":
+		t = g.sim.pos + Vector3(0, 0.95, 0); from = Vector3(-1.9, 0.25, -0.9) if shot < 4 else Vector3(-1.2, 0.3, 1.8)
 	cam.position = t + from; cam.position.y = maxf(cam.position.y, 1.2); cam.look_at(t); cam.make_current()
 	pending = true
 	return false

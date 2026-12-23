@@ -12,3 +12,5 @@
 - `Lineup` owns the session: sets, tide, wind. Only one `Wave` is live at a time; later ones are drawn as swells behind it and take over as the frame of reference when the last one has gone by.
 - The right thumb must always make things better at what it says. `tests/run_tests.gd` checks that LOAD turns tighter and DRIVE goes faster.
 - `tools/debug.keystore` signs every build and is git-ignored because this repo is public. Losing it means players must uninstall to update.
+- Animation: `rider_view.gd` builds a target pose every frame and springs follow it (`_follow`, implicit so it can't explode). Add moves as targets in `_stand_pose`, never by snapping bones. Film changes with `tools/anim_strip.gd` and look at every strip.
+- The mobile renderer ignores `GeometryInstance3D.transparency`, and a second DirectionalLight3D breaks the sun.

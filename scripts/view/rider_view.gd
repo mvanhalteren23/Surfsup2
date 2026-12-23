@@ -7,8 +7,36 @@ var _sk: Skeleton3D
 var _id := {}
 var _gr := {}
 var _lr := {}
-## How much of each pose is showing: sitting, lying, standing.
-var _w := [1.0, 0.0, 0.0]
+## Joint targets now and how fast they are moving (see _pose for the order).
+var _o := [Vector3(0, 0.2, 0.16), Vector3.UP, Vector3.FORWARD, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.FORWARD, Vector3.FORWARD, Vector3.FORWARD]
+var _v := [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+var _look := Vector3.FORWARD
+var _prone := 0.0
+var _snap := true
+var _t := 0.0
+var _lead := 0.0
+var _ext := 0.0
+var _squash := 0.0
+var _fall := 0.0
+var _claim := 0.0
+var _tube_t := 0.0
+var _done_t := 0.0
+var _was_prone := false
+var _last_charge := 0.0
+var _last_mode := BoardSim.Mode.WAIT
+var _last_stroke := 1.0
+var _phase := 0.0
+var _pgoal := 0.0
+var _leash := ImmediateMesh.new()
+# Wipeout body: hip, chest, head, front hand, back hand, front foot, back foot.
+var _rag := false
+var _rag_t := 0.0
+var _rag_acc := 0.0
+var _rag_basis := Basis.IDENTITY
+var _pt := []
+var _pv := []
+var _bv := Vector3.ZERO
+var _bw := Vector3.ZERO
 const _ORDER := {
 	"Hips": "", "Spine": "Hips", "Spine1": "Spine", "Spine2": "Spine1", "Neck": "Spine2", "Head": "Neck",
 	"RightShoulder": "Spine2", "RightArm": "RightShoulder", "RightForeArm": "RightArm", "RightHand": "RightForeArm",
@@ -26,7 +54,6 @@ var _trail_t := 0.0
 var _wake_v := 0.0
 var _spray_mats: Array[StandardMaterial3D] = []
 var _roll := 0.0
-var _paddle_phase := 0.0
 
 
 func setup() -> void:
@@ -38,8 +65,16 @@ func setup() -> void:
 	_board.material_override = bm
 	add_child(_board)
 	_load_body()
+	var lm := MeshInstance3D.new()
+	lm.mesh = _leash
+	var lmat := _mat(Color(0.95, 0.42, 0.14), 0.6)
+	lmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	lmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	lm.material_override = lmat
+	add_child(lm)
 
-	_spray = _particles(170, 0.85, 0.20, true)
+	_fill_light()
+	_spray = _particles(300, 0.75, 0.13, true)
 	_drops = _particles(260, 0.95, 0.022, false)
 	_splash = _particles(130, 1.2, 0.34, true)
 	_splash.one_shot = true
@@ -63,8 +98,14 @@ func set_tint(c: Color) -> void:
 		m.albedo_color = Color(Color(0.97, 0.99, 1.0).lerp(c, 0.35), 0.8)
 
 
+## New wave: drop the wake and start the pose fresh.
 func clear_wake() -> void:
 	_trail.clear()
+	_snap = true
+	_rag = false
+	_was_prone = false
+	_claim = 0.0
+	_board.transform = Transform3D.IDENTITY
 
 
 func burst(at: Vector3, v: Vector3) -> void:
@@ -83,80 +124,383 @@ func sync(sim: BoardSim, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 	up = (up - f * up.dot(f)).normalized()
 	var right := f.cross(up).normalized()
 	_roll = lerpf(_roll, clampf(-sim.bank * 0.95 * clampf(sim.speed_water / 9.0, 0.3, 1.0), -0.95, 0.95), minf(1.0, 13.0 * dt))
-	global_transform = Transform3D(Basis(right, up, -f).rotated(f, _roll), p + up * 0.03)
+	var b := Basis(right, up, -f).rotated(f, _roll)
+	if sim.mode == BoardSim.Mode.WIPEOUT or sim.tumble > 0.0:
+		if _rag:
+			b = _rag_basis
+	elif sim.mode == BoardSim.Mode.WAIT:
+		b = b.rotated(right, 0.045 * sin(_t * 1.1)).rotated(f, 0.055 * sin(_t * 0.83 + 1.0))
+	elif sim.mode == BoardSim.Mode.AIR and sim._real_air:
+		# Tweak the board out at the top of the grab.
+		var tw := smoothstep(0.15, 0.45, sim.mode_time) * (1.0 - smoothstep(-1.5, -4.0, sim.vel.y))
+		b = b.rotated(f, [0.35, -0.55, -0.40][sim.airs % 3] * tw)
+	global_transform = Transform3D(b, p + up * 0.03)
 	_pose(sim, dt)
 	_fx(sim, p, f, up, right, dt)
 
 
+## Where everything should be this moment. The springs in _follow() turn it into motion with weight.
+## Order: hip, body up, chest facing, front hand, back hand, front foot, back foot, front knee, back knee, toes.
 func _pose(sim: BoardSim, dt: float) -> void:
-	var stand := smoothstep(0.0, 1.0, sim.popup_t)
-	var want := 2 if sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR, BoardSim.Mode.DONE, BoardSim.Mode.WIPEOUT] else 1
-	if sim.mode == BoardSim.Mode.WAIT and sim.drift.length() < 1.1 and sim.tumble <= 0.0 and not sim.is_diving():
-		want = 0
-	for i in 3:
-		var rate := 5.0 if want == 2 else 3.0
-		_w[i] = move_toward(_w[i], 1.0 if i == want else 0.0, rate * dt)
-	if want == 2 and stand < 1.0:
-		_w = [0.0, 1.0 - stand, stand]
-	var c := sim.crouch
-	var w := sim.weight
-	var turn := _roll
+	_t += dt
+	_watch(sim, dt)
+	var tumbling := sim.mode == BoardSim.Mode.WIPEOUT or sim.tumble > 0.0
+	if tumbling:
+		_ragdoll(sim, dt)
+		return
+	if _rag:
+		_rag = false
+		for i in 10:
+			_v[i] = Vector3.ZERO
+	# The board comes back under you.
+	_board.transform = _board.transform.interpolate_with(Transform3D.IDENTITY, 1.0 - exp(-8.0 * dt))
 
-	# Standing: right foot forward, chest open to the beach, twisting into the turn.
-	var tuck := maxf(w, 0.0)
-	var hip := Vector3(0.12 * c, lerpf(0.94, 0.50, c), 0.05 - w * 0.13)
-	var up2 := Vector3(-0.30 * c - 0.05, 1.0, -0.10 - 0.42 * tuck + 0.12 * maxf(-w, 0.0)).normalized()
-	var face2 := Vector3(-1, 0, -0.35 - 0.3 * tuck - turn * 0.5).normalized()
-	var chest := hip + up2 * 0.45
-	var hf := chest + Vector3(-0.26 + 0.1 * tuck, -0.10 - 0.18 * c, -0.44 + 0.12 * tuck)
-	var hb := chest + Vector3(0.12 - turn * 0.25, 0.08 - 0.22 * absf(turn) + 0.12 * (1.0 - c), 0.50)
-	if turn < -0.35: # leaning left, toward the beach: trail a hand in the water
-		hf = hf.lerp(Vector3(-0.72, 0.14, -0.30), smoothstep(0.35, 0.75, -turn))
-	elif turn > 0.35:
-		hb = hb.lerp(Vector3(0.62, 0.22, 0.34), smoothstep(0.35, 0.75, turn))
-	if sim.mode == BoardSim.Mode.AIR and sim.mode_time > 0.12:
-		hf = hf.lerp(Vector3(-0.22, 0.12, -0.12), minf(1.0, (sim.mode_time - 0.12) * 5.0)) # grab the rail
+	var pose: Array
+	var look := Vector3(0, 0.02, -1)
+	var prone := 0.0
+	var stiff := 1.0
+	var standing := sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR] or (sim.mode == BoardSim.Mode.DONE and sim.ride_time > 0.0 and _done_t < 0.7)
+	if standing:
+		pose = _stand_pose(sim)
+		var turn_look := -_lead * 0.7
+		look = Vector3(-0.22, -0.07, -1).rotated(Vector3.UP, turn_look)
+		if sim.popup_t < 1.0 and _was_prone:
+			var r := _popup_pose(sim.popup_t, pose)
+			pose = r[0]
+			prone = r[1]
+			stiff = 2.6
+			look = look.lerp(Vector3(0, 0.1, -1), 1.0 - sim.popup_t)
+	elif sim.mode == BoardSim.Mode.PRONE or sim.is_diving() or (sim.mode == BoardSim.Mode.WAIT and sim.drift.length() > 1.1):
+		pose = _paddle_pose(sim, dt)
+		prone = 1.0
+		_was_prone = true
+		if sim.is_diving():
+			pose[1] = Vector3(0, -0.12, -1).normalized()
+			look = Vector3(0, -0.5, -1)
+	else:
+		pose = _sit_pose()
+		look = Vector3(0, 0.03, -1).rotated(Vector3.UP, 0.55 * sin(_t * 0.37) * smoothstep(0.1, 0.7, absf(sin(_t * 0.23))))
+	_prone = lerpf(_prone, prone, 1.0 - exp(-14.0 * dt))
+	_look = _look.lerp(look.normalized(), 1.0 - exp(-7.0 * dt)).normalized()
+	_follow(pose, stiff, dt)
+	_solve(_o, _look, _prone)
+	_draw_leash(false)
+
+
+## Things that happen: pops, landings, tube exits, strokes.
+func _watch(sim: BoardSim, dt: float) -> void:
+	if _last_charge > 0.2 and sim.charge < _last_charge - 0.15 and sim.weight > -0.2:
+		_ext = _last_charge
+	_last_charge = sim.charge
+	_ext = move_toward(_ext, 0.0, dt * 3.4)
+	if _last_mode == BoardSim.Mode.AIR and sim.mode == BoardSim.Mode.RIDE:
+		_squash = clampf(_fall / 7.0, 0.15, 1.0)
+	_fall = maxf(0.0, -sim.vel.y) if sim.mode == BoardSim.Mode.AIR else 0.0
+	_squash = move_toward(_squash, 0.0, dt * 1.9)
 	if sim.in_tube:
-		hb = Vector3(0.66, 0.62, 0.20) # hand along the wall
-	if sim.mode == BoardSim.Mode.WIPEOUT:
-		var k := sim.mode_time * 9.0
-		hf = chest + Vector3(sin(k) * 0.45, 0.35, -0.3)
-		hb = chest + Vector3(-sin(k * 1.2) * 0.45, 0.35, 0.3)
-	var st := [hip, up2, face2, hf, hb, Vector3(0.05, 0.16, -0.40), Vector3(0.02, 0.16, 0.42), Vector3(-1, 0.3, -0.5), Vector3(-1, 0.3, 0.15), Vector3(-0.85, 0, -0.5)]
+		_tube_t += dt
+	elif _tube_t > 0.0:
+		if _tube_t > 0.9 and sim.mode == BoardSim.Mode.RIDE and sim.foam < 0.3:
+			_claim = 1.5
+		_tube_t = 0.0
+	_claim = maxf(0.0, _claim - dt)
+	if sim.mode == BoardSim.Mode.DONE:
+		_done_t += dt
+	else:
+		_done_t = 0.0
+	if sim._stroke_t < _last_stroke:
+		_pgoal += PI
+	_last_stroke = sim._stroke_t
+	if sim.mode == BoardSim.Mode.WAIT and _last_mode != BoardSim.Mode.WAIT:
+		_was_prone = false
+	_last_mode = sim.mode
+	# Positive = turning right, up the face. Shoulders and eyes go first, the board follows.
+	_lead = lerpf(_lead, clampf(-sim.yaw_rate * 0.36, -1.0, 1.0), 1.0 - exp(-11.0 * dt))
 
-	# Lying down, arms digging in turn.
-	var speed := 1.5
-	if sim.mode == BoardSim.Mode.PRONE:
-		speed = 4.0 + 6.0 * sim.paddle_power
-	elif sim.drift.length() > 0.8:
-		speed = 5.5
-	_paddle_phase += dt * speed
-	var f := _paddle_phase
-	var pr := [Vector3(0, 0.19, 0.26), Vector3(0, 0.26, -1).normalized(), Vector3(0, -1, -0.26).normalized(),
-		Vector3(0.36, 0.10 + 0.26 * sin(f), -0.50 - 0.42 * cos(f)), Vector3(-0.36, 0.10 - 0.26 * sin(f), -0.50 + 0.42 * cos(f)),
-		Vector3(0.10, 0.16, 1.10), Vector3(-0.10, 0.16, 1.10), Vector3(0.3, -1, 0), Vector3(-0.3, -1, 0), Vector3(0, 0, 1)]
 
-	# Sitting, legs either side, watching the horizon.
-	var br := sin(Time.get_ticks_msec() * 0.0016) * 0.012
-	var si := [Vector3(0, 0.20, 0.16), Vector3(0, 1, -0.10 + br).normalized(), Vector3(0, 0, -1),
-		Vector3(0.24, 0.26, -0.24), Vector3(-0.24, 0.26, -0.24),
-		Vector3(0.36, -0.48, -0.08), Vector3(-0.36, -0.48, -0.08), Vector3(0.4, 0.5, -1), Vector3(-0.4, 0.5, -1), Vector3(0, -0.4, -1)]
-	var tot: float = maxf(0.001, _w[0] + _w[1] + _w[2])
-	var o := []
-	for i in st.size():
-		o.append((si[i] * _w[0] + pr[i] * _w[1] + st[i] * _w[2]) / tot)
-	var look: Vector3 = (Vector3(0, 0.02, -1) * (_w[0] + _w[1]) + Vector3(-0.25 - turn * 0.5, -0.08, -1) * _w[2]).normalized()
-	_solve(o, look, _w[1] / tot)
+func _stand_pose(sim: BoardSim) -> Array:
+	var w := sim.weight
+	var tuck := maxf(w, 0.0)
+	var c := clampf(maxf(sim.crouch, 0.86 * tuck) + 0.10 * maxf(0.0, sim.load_g - 1.4) + 0.65 * _squash - 0.55 * _ext, 0.0, 1.05)
+	var sway := Vector3(sin(_t * 1.9), sin(_t * 2.7 + 1.0), sin(_t * 1.3 + 2.0)) * 0.018
+	var l := _lead
+	# Right foot forward, chest open to the beach. Hips drop inside the turn, chest winds into it.
+	var hip := Vector3(0.12 * c + 0.10 * l, lerpf(0.95, 0.47, c) + 0.10 * _ext, 0.05 - w * 0.13) + sway * 0.6
+	var up := Vector3(-0.32 * c - 0.05 + 0.20 * l, 1.0, -0.10 - 0.95 * tuck + 0.16 * maxf(-w, 0.0)).normalized()
+	var face := Vector3(-1, 0.05 - 0.15 * c, -0.35 - 0.25 * tuck).rotated(Vector3.UP, -0.75 * l).normalized()
+	var ch := hip + up * 0.45
+	var hf := ch + Vector3(-0.26, -0.12 - 0.12 * c, -0.44)
+	var hb := ch + Vector3(0.14, 0.04 - 0.10 * c, 0.50)
+	# Left, down the face: front hand reaches for the water, back arm swings over the top.
+	var tl := smoothstep(0.15, 0.75, -l) * (1.0 - tuck)
+	hf = hf.lerp(Vector3(-0.66, 0.20, -0.42), tl)
+	hb = hb.lerp(ch + Vector3(0.16, 0.22, 0.50), tl)
+	# Right, up the face: front arm leads high across the body, back hand trails low.
+	var tr := smoothstep(0.15, 0.75, l) * (1.0 - tuck)
+	hf = hf.lerp(ch + Vector3(-0.08, 0.06, -0.58), tr)
+	hb = hb.lerp(Vector3(0.56, 0.26, 0.52), tr)
+	# Driving: low and tight, front hand slicing ahead, back hand tucked behind.
+	hf = hf.lerp(ch + Vector3(-0.10, -0.10, -0.56), tuck)
+	hb = hb.lerp(hip + Vector3(0.24, 0.16, 0.26), tuck)
+	# Popping: arms fly up as the legs drive.
+	hf += Vector3(-0.05, 0.34, -0.05) * _ext
+	hb += Vector3(0.05, 0.38, 0.05) * _ext
+	# Soaking up a landing: arms float while the body sinks.
+	hf.y += 0.30 * _squash
+	hb.y += 0.36 * _squash
+	var ff := Vector3(0.05, 0.16, -0.40)
+	var fb := Vector3(0.02, 0.16, 0.42)
+
+	if sim.mode == BoardSim.Mode.AIR and sim._real_air:
+		var a := sim.mode_time
+		var hold := smoothstep(0.10, 0.26, a) * (1.0 - smoothstep(-2.0, -4.2, sim.vel.y))
+		hip = hip.lerp(Vector3(0.10, 0.46, 0.02), hold)
+		ch = hip + up * 0.45
+		match sim.airs % 3:
+			0: # indy: back hand to the toe rail
+				hb = hb.lerp(Vector3(-0.27, 0.10, 0.06), hold)
+				hf = hf.lerp(ch + Vector3(-0.10, 0.42, -0.42), hold)
+				up = up.lerp(Vector3(-0.55, 1, 0.15).normalized(), hold)
+			1: # melon: front hand to the heel rail
+				hf = hf.lerp(Vector3(0.28, 0.10, -0.10), hold)
+				hb = hb.lerp(ch + Vector3(0.05, 0.46, 0.40), hold)
+				up = up.lerp(Vector3(0.30, 1, -0.25).normalized(), hold)
+			2: # stalefish: back hand behind the legs to the heel rail
+				hb = hb.lerp(Vector3(0.29, 0.10, 0.16), hold)
+				hf = hf.lerp(ch + Vector3(-0.32, 0.36, -0.36), hold)
+				up = up.lerp(Vector3(0.18, 1, 0.30).normalized(), hold)
+		# Coming down: legs reach for the water, arms wheel for balance.
+		var drop := smoothstep(-2.0, -4.2, sim.vel.y)
+		hip.y += 0.18 * drop
+		hf += Vector3(0.0, 0.24 * sin(_t * 9.0), 0.14 * cos(_t * 9.0)) * drop
+		hb += Vector3(0.0, 0.26 * sin(_t * 9.0 + 2.4), 0.14 * cos(_t * 9.0 + 2.4)) * drop
+	elif sim.in_tube:
+		hip.y = minf(hip.y, 0.50)
+		ch = hip + up * 0.45
+		hb = Vector3(0.70, 0.66 + 0.03 * sin(_t * 11.0), 0.12) # fingers in the wall
+		hf = ch + Vector3(-0.12, -0.02, -0.55)
+	elif _claim > 0.0 and absf(l) < 0.45 and w > -0.3:
+		var k := smoothstep(0.0, 0.25, _claim) * smoothstep(1.5, 1.2, _claim)
+		hf = hf.lerp(ch + Vector3(-0.22, 0.56, -0.18), k)
+		hb = hb.lerp(ch + Vector3(0.12, 0.54, 0.26), k)
+		up = up.lerp(Vector3(0.12, 1, 0.05).normalized(), k)
+	if sim.clip_t > 2.0:
+		# The lip caught you: duck and cover.
+		var k2 := smoothstep(2.0, 2.3, sim.clip_t)
+		hip.y -= 0.20 * k2
+		up = up.lerp(Vector3(-0.6, 0.8, -0.2).normalized(), k2)
+		hb = hb.lerp(hip + Vector3(-0.05, 0.72, 0.06), k2)
+	var rough := clampf(sim.foam_meter * 1.4, 0.0, 1.0)
+	if rough > 0.02:
+		hip += Vector3(sin(_t * 17.0), sin(_t * 23.0), 0) * 0.05 * rough
+		hf += Vector3(sin(_t * 13.0), cos(_t * 19.0), sin(_t * 11.0)) * 0.17 * rough
+		hb += Vector3(cos(_t * 12.0), sin(_t * 16.0), cos(_t * 14.0)) * 0.17 * rough
+	hf += Vector3(sway.y, sway.x, sway.z)
+	hb += Vector3(sway.z, -sway.y, sway.x)
+	return [hip, up, face, hf, hb, ff, fb, Vector3(-1, 0.3, -0.5 - 0.3 * l), Vector3(-1, 0.3, 0.15 - 0.5 * c), Vector3(-0.85, 0, -0.5)]
+
+
+## Hands plant, push up, feet sweep under you, land low, then rise into your stance.
+func _popup_pose(p: float, stance: Array) -> Array:
+	var keys := [
+		[0.0, [Vector3(0, 0.19, 0.26), Vector3(0, 0.30, -1), Vector3(0, -1, -0.26), Vector3(0.25, 0.10, -0.28), Vector3(-0.25, 0.10, -0.28), Vector3(0.10, 0.15, 1.10), Vector3(-0.10, 0.15, 1.10), Vector3(0.3, -1, 0), Vector3(-0.3, -1, 0), Vector3(0, 0, 1)], 1.0],
+		[0.28, [Vector3(0, 0.40, 0.30), Vector3(0, 0.55, -0.85), Vector3(0, -0.85, -0.55), Vector3(0.25, 0.10, -0.30), Vector3(-0.25, 0.10, -0.30), Vector3(0.10, 0.13, 1.06), Vector3(-0.08, 0.13, 1.06), Vector3(0.3, -1, 0), Vector3(-0.3, -1, 0), Vector3(0, -0.3, 1)], 1.0],
+		[0.52, [Vector3(0.10, 0.66, 0.16), Vector3(-0.10, 0.28, -0.95), Vector3(-0.35, -0.92, -0.2), Vector3(0.22, 0.10, -0.42), Vector3(-0.24, 0.10, -0.32), Vector3(0.12, 0.34, 0.16), Vector3(0.04, 0.20, 0.52), Vector3(-0.6, 0.4, -1), Vector3(-0.8, 0.4, -0.3), Vector3(-0.6, -0.2, -0.6)], 0.25],
+		[0.74, [Vector3(0.15, 0.48, 0.08), Vector3(-0.42, 1, -0.30), Vector3(-1, -0.1, -0.4), Vector3(-0.34, 0.38, -0.56), Vector3(0.34, 0.52, 0.38), stance[5], stance[6], stance[7], stance[8], stance[9]], 0.0],
+		[1.0, stance, 0.0]]
+	for i in keys.size() - 1:
+		if p <= keys[i + 1][0]:
+			var k := smoothstep(0.0, 1.0, inverse_lerp(keys[i][0], keys[i + 1][0], p))
+			var o := []
+			for j in 10:
+				o.append((keys[i][1][j] as Vector3).lerp(keys[i + 1][1][j], k))
+			return [o, lerpf(keys[i][2], keys[i + 1][2], k)]
+	return [stance, 0.0]
+
+
+## Crawl stroke. Each tap is one arm; the shoulders roll with it and the feet flutter.
+func _paddle_pose(sim: BoardSim, dt: float) -> Array:
+	if sim.mode == BoardSim.Mode.WAIT:
+		_pgoal += dt * 5.5
+	_pgoal = maxf(_pgoal, _phase)
+	_phase = move_toward(_phase, _pgoal, dt * (4.0 + 3.4 * (_pgoal - _phase)))
+	var r := sin(_phase)
+	var hf := _stroke_path(_phase, 1.0)
+	var hb := _stroke_path(_phase + PI, -1.0)
+	var kick := sin(_phase * 2.0) * 0.06
+	return [Vector3(-0.015 * r, 0.19, 0.26), Vector3(0.03 * r, 0.30 + 0.03 * cos(_phase * 2.0), -1).normalized(),
+		Vector3(0.34 * r, -1, -0.26).normalized(), hf, hb,
+		Vector3(0.10, 0.17 + kick, 1.10), Vector3(-0.10, 0.17 - kick, 1.10), Vector3(0.3, -1, 0), Vector3(-0.3, -1, 0), Vector3(0, 0, 1)]
+
+
+## In at the front, pull deep alongside the board, out past the hip, elbow high on the way back.
+static func _stroke_path(a: float, side: float) -> Vector3:
+	var z := lerpf(-1.02, 0.12, 0.5 - 0.5 * cos(a))
+	var s := sin(a)
+	if s >= 0.0:
+		return Vector3(side * (0.30 + 0.05 * s), 0.10 - 0.42 * s, z)
+	return Vector3(side * (0.32 + 0.20 * -s), 0.10 + 0.36 * -s, z)
+
+
+## Upright, legs in the water, hands sculling, never quite still.
+func _sit_pose() -> Array:
+	var br := sin(_t * 1.5) * 0.012
+	var lean := 0.05 * sin(_t * 0.6)
+	var sc := _t * 2.1
+	return [Vector3(lean * 0.3, 0.20, 0.20), Vector3(-lean, 1, 0.06 + br).normalized(), Vector3(-lean * 2.0, 0, -1).normalized(),
+		Vector3(0.42 + 0.07 * cos(sc), 0.08 + 0.02 * sin(sc * 2.0), -0.10 + 0.13 * sin(sc)),
+		Vector3(-0.42 - 0.07 * cos(sc + 0.8), 0.08 + 0.02 * sin(sc * 2.0 + 1.0), -0.10 + 0.13 * sin(sc + 0.8)),
+		Vector3(0.40, -0.46 + 0.03 * sin(sc * 0.7), -0.16 + 0.09 * sin(sc * 0.7)), Vector3(-0.40, -0.46 + 0.03 * cos(sc * 0.7), -0.16 - 0.09 * sin(sc * 0.7)),
+		Vector3(0.75, 0.35, -1), Vector3(-0.75, 0.35, -1), Vector3(0, -0.55, -1)]
+
+
+## Damped springs: hips are heavy, hands are loose and overshoot.
+const _FREQ := [5.2, 4.6, 4.2, 3.5, 3.3, 9.0, 9.0, 5.0, 5.0, 8.0]
+const _DAMP := [0.80, 0.70, 0.75, 0.52, 0.50, 1.0, 1.0, 1.0, 1.0, 1.0]
+
+
+func _follow(pose: Array, stiff: float, dt: float) -> void:
+	if _snap:
+		_snap = false
+		_o = pose.duplicate()
+		for i in 10:
+			_v[i] = Vector3.ZERO
+		return
+	var n := maxi(1, ceili(dt / 0.009))
+	var h := dt / n
+	for i in 10:
+		var f: float = TAU * _FREQ[i] * stiff
+		var d: float = lerpf(_DAMP[i], 0.95, clampf(stiff - 1.0, 0.0, 1.0))
+		for k in n:
+			# Implicit step: stays stable however stiff the spring or slow the frame.
+			_v[i] = (_v[i] + (pose[i] - _o[i]) * f * f * h) / (1.0 + 2.0 * d * f * h + f * f * h * h)
+			_o[i] += _v[i] * h
+
+
+# ---------- wipeouts: a loose body in moving water, tied to the board by the leash ----------
+
+## [from, to, longest, shortest]
+const _LINKS := [[0, 1, 0.45, 0.45], [1, 2, 0.28, 0.28], [1, 3, 0.60, 0.22], [1, 4, 0.60, 0.22], [0, 5, 0.86, 0.34], [0, 6, 0.86, 0.34], [2, 0, 0.75, 0.52], [5, 6, 1.10, 0.22], [3, 4, 1.25, 0.25]]
+
+
+func _ragdoll(sim: BoardSim, dt: float) -> void:
+	if not _rag:
+		_rag = true
+		_rag_t = 0.0
+		_rag_basis = global_basis.orthonormalized()
+		var ch: Vector3 = _o[0] + (_o[1] as Vector3).normalized() * 0.45
+		_pt = [_o[0], ch, ch + (_o[1] as Vector3).normalized() * 0.28, _o[3], _o[4], _o[5], _o[6]]
+		# Thrown the way you were going, feet stopping before the head does.
+		var inv := _rag_basis.inverse()
+		var fling := inv * (sim.vel * 0.35 + Vector3(1.6, 2.6, 0.0))
+		_pv = []
+		for i in 7:
+			_pv.append((fling * [0.9, 1.15, 1.3, 1.2, 1.0, 0.5, 0.6][i] + Vector3(sin(i * 2.4), cos(i * 1.7), sin(i * 3.1)) * 0.9) / 60.0)
+		_bv = inv * Vector3(-0.8, 3.6, -1.2)
+		_bw = Vector3(5.5, 2.2, 7.5)
+		_rag_acc = 0.0
+	_rag_t += dt
+	_rag_acc = minf(_rag_acc + dt, 0.1)
+	while _rag_acc >= 1.0 / 60.0:
+		_rag_acc -= 1.0 / 60.0
+		_rag_step(sim)
+	var up: Vector3 = (_pt[1] - _pt[0]).normalized()
+	var face := (_pt[4] - _pt[3] as Vector3).cross(up)
+	if face.length() < 0.15:
+		face = _o[2]
+	_o[2] = (_o[2] as Vector3).lerp(face.normalized(), 1.0 - exp(-8.0 * dt)).normalized()
+	_o[0] = _pt[0]
+	_o[1] = up
+	for i in 4:
+		_o[3 + i] = _pt[3 + i]
+	_o[7] = _o[2]
+	_o[8] = _o[2]
+	_o[9] = ((_o[2] as Vector3) - up * 0.8).normalized()
+	_look = _look.lerp(((_pt[2] - _pt[1] as Vector3) * 0.4 + _o[2]).normalized(), 1.0 - exp(-10.0 * dt)).normalized()
+	_prone = lerpf(_prone, 0.0, 1.0 - exp(-10.0 * dt))
+	_solve(_o, _look, _prone, 1.0)
+	_draw_leash(true)
+
+
+func _rag_step(sim: BoardSim) -> void:
+	var h := 1.0 / 60.0
+	var inv := _rag_basis.inverse()
+	var g := inv * Vector3(0, -9.8, 0)
+	var n := inv * sim.normal
+	# The washing machine: violent at first, letting go after a second or so.
+	var churn := 34.0 * exp(-_rag_t * 1.5) + 2.5
+	# The face is curved, so measure depth where the body actually is.
+	var hip_deep := _depth(sim, _pt[0], n)
+	for i in 7:
+		var p: Vector3 = _pt[i]
+		var deep: float = hip_deep + (_pt[0] - p as Vector3).dot(n)
+		var a := g
+		if deep > 0.0:
+			a = -g * minf(0.25 + deep * 3.2, 2.2) + g * 0.25
+			a += Vector3(sin(_rag_t * 7.0 + p.y * 3.0 + i), cos(_rag_t * 8.3 + p.z * 2.5 + i * 1.7), sin(_rag_t * 6.1 + p.x * 3.0 + i * 2.6)) * churn
+			_pv[i] *= 0.93
+		a -= (p - n * p.dot(n)) * (4.0 + 6.0 * smoothstep(0.3, 1.0, _rag_t)) # stays in shot
+		_pv[i] += a * h * h
+		var old := p
+		_pt[i] = p + _pv[i]
+		_pv[i] = old
+	for k in 6:
+		for l in _LINKS:
+			var d: Vector3 = _pt[l[1]] - _pt[l[0]]
+			var len := maxf(d.length(), 0.001)
+			var want := clampf(len, l[3], l[2])
+			var fix := d * ((len - want) / len) * 0.5
+			_pt[l[0]] += fix
+			_pt[l[1]] -= fix
+	for i in 7:
+		_pv[i] = ((_pt[i] - _pv[i]) as Vector3).limit_length(0.13)
+	# The board tumbles until it settles, and the leash yanks it back.
+	var bp := _board.position
+	var bd := _depth(sim, bp, n)
+	_bv += g * h
+	if bd > -0.05:
+		_bv += -g * h * clampf(1.0 + bd * 9.0, 0.0, 4.0)
+		_bv *= 0.95
+		_bw *= 0.95
+	var tail: Vector3 = _board.transform * Vector3(0, 0.05, 0.80)
+	var pull: Vector3 = _pt[6] - tail
+	if pull.length() > 1.6:
+		_bv += pull.normalized() * (pull.length() - 1.6) * 26.0 * h
+	_board.position = bp + _bv * h
+	if _bw.length() > 0.05:
+		_board.basis = (Basis(_bw.normalized(), _bw.length() * h) * _board.basis).orthonormalized()
+
+
+func _depth(sim: BoardSim, local: Vector3, n: Vector3) -> float:
+	var wp := sim.pos + _rag_basis * local
+	return (_rag_basis.inverse() * (sim.wave.point(wp.z, sim.wave.closest_q(wp, sim.q)) - wp)).dot(n)
+
+
+## Back ankle to tail.
+func _draw_leash(loose: bool) -> void:
+	var a: Vector3 = _o[6] + Vector3(0, 0.04, 0)
+	var b: Vector3 = _board.transform * Vector3(0, 0.07, 0.84)
+	var slack := clampf(1.9 - a.distance_to(b), 0.0, 1.0) * (0.35 if loose else 0.13)
+	_leash.clear_surfaces()
+	_leash.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var side := (b - a).cross(Vector3(0.3, 1, 0.2)).normalized() * 0.010
+	for i in 13:
+		var k := i / 12.0
+		var arc := sin(k * PI)
+		var p := a.lerp(b, k) + Vector3(0.16 * arc * slack * 3.0, (0.10 if not loose else -slack) * arc, 0.0)
+		_leash.surface_add_vertex(p + side)
+		_leash.surface_add_vertex(p - side)
+	_leash.surface_end()
 
 
 ## Blended targets -> bones. Order: hip, body up, chest facing, front hand, back hand, front foot,
 ## back foot, front knee, back knee, toes.
-func _solve(o: Array, look: Vector3, prone: float) -> void:
+func _solve(o: Array, look: Vector3, prone: float, limp := 0.0) -> void:
 	if _sk == null:
 		return
 	var body := _frame(o[1], o[2])
 	# Hips stay squarer to the board than the chest does.
-	var hips := _frame((o[1] as Vector3).lerp(Vector3.UP, 0.45 * (1.0 - prone)), o[2])
+	var hips := _frame((o[1] as Vector3).lerp(Vector3.UP, 0.45 * (1.0 - prone) * (1.0 - limp)), o[2])
 	var g := {}
 	g["Hips"] = Transform3D(hips * _gr["Hips"].basis, o[0])
 	var parent := "Hips"
@@ -165,7 +509,7 @@ func _solve(o: Array, look: Vector3, prone: float) -> void:
 		var b := Basis(hips.get_rotation_quaternion().slerp(body.get_rotation_quaternion(), (i + 1) / 3.0))
 		g[n] = Transform3D(b * _gr[n].basis, g[parent] * _lr[n].origin)
 		parent = n
-	var hb := _frame(Vector3.UP.lerp(o[1], 0.25 * (1.0 - prone)), look)
+	var hb := _frame(Vector3.UP.lerp(o[1], maxf(limp, 0.25 * (1.0 - prone))), look)
 	g["Neck"] = Transform3D(Basis(body.get_rotation_quaternion().slerp(hb.get_rotation_quaternion(), 0.45)) * _gr["Neck"].basis, g["Spine2"] * _lr["Neck"].origin)
 	g["Head"] = Transform3D(hb * _gr["Head"].basis, g["Neck"] * _lr["Head"].origin)
 	for side in [["Right", 3, 5, 7], ["Left", 4, 6, 8]]:
@@ -175,7 +519,7 @@ func _solve(o: Array, look: Vector3, prone: float) -> void:
 		var elbow: Vector3 = body * Vector3(-0.4 if sd == "Right" else 0.4, -1.0, -0.5)
 		_chain(g, sh, sd + "Arm", sd + "ForeArm", sd + "Hand", o[side[1]], elbow, body)
 		_chain(g, "Hips", sd + "UpLeg", sd + "Leg", sd + "Foot", o[side[2]], o[side[3]], hips)
-		var toes := _frame(Vector3.UP.lerp(Vector3.DOWN, prone) + Vector3(0, 0, 0.001), o[9])
+		var toes := _frame(Vector3.UP.lerp(Vector3.DOWN, prone).lerp(o[1], limp) + Vector3(0, 0, 0.001), o[9])
 		g[sd + "Foot"].basis = toes * _gr[sd + "Foot"].basis
 	for n in _ORDER:
 		var pn: String = _ORDER[n]
@@ -252,10 +596,26 @@ func _load_body() -> void:
 	_sk.add_child(at)
 	var inv: Transform3D = _gr["Head"].affine_inverse()
 	var hair := _mat(Color(0.86, 0.68, 0.34), 0.75)
+	# [centre, half-size, rotation]: a mop, a swept fringe, then shaggy locks round the sides and back.
 	var clumps := [
-		[Vector3(0, 1.788, -0.008), Vector3(0.106, 0.044, 0.112), 0.0], [Vector3(0.03, 1.776, 0.078), Vector3(0.088, 0.026, 0.044), 0.3],
-		[Vector3(0, 1.725, -0.075), Vector3(0.100, 0.085, 0.052), 0.0], [Vector3(0.082, 1.725, -0.02), Vector3(0.026, 0.070, 0.062), 0.0],
-		[Vector3(-0.082, 1.725, -0.02), Vector3(0.026, 0.070, 0.062), 0.0], [Vector3(0.0, 1.645, -0.088), Vector3(0.076, 0.055, 0.034), 0.0]]
+		[Vector3(0, 1.790, -0.012), Vector3(0.100, 0.046, 0.108), Vector3(-0.1, 0, 0)],
+		[Vector3(0.045, 1.785, 0.070), Vector3(0.058, 0.024, 0.044), Vector3(0.5, 0.3, -0.5)],
+		[Vector3(-0.030, 1.800, 0.066), Vector3(0.062, 0.022, 0.046), Vector3(0.35, -0.4, 0.4)],
+		[Vector3(0.0, 1.828, -0.030), Vector3(0.050, 0.026, 0.070), Vector3(-0.3, 0.5, 0.2)]]
+	for i in 11:
+		var an := lerpf(-1.95, 1.95, i / 10.0) # 0 = straight back
+		var len := 0.066 + 0.030 * cos(an * 0.5) + 0.012 * sin(i * 2.7)
+		clumps.append([Vector3(sin(an) * 0.094, 1.728 - 0.030 * cos(an * 0.5), -0.004 - cos(an) * 0.092),
+			Vector3(0.026, len, 0.020), Vector3(-0.25 * cos(an) + 0.1 * sin(i * 1.9), 0, 0.32 * sin(an))])
+	var dark := _mat(Color(0.07, 0.05, 0.05), 0.3)
+	var white := _mat(Color(0.95, 0.95, 0.93), 0.5)
+	var lips := _mat(Color(0.62, 0.36, 0.30), 0.7)
+	# Eyes, brows, a stripe of zinc, a grin.
+	var bits := [
+		[Vector3(0.036, 1.712, 0.106), Vector3(0.019, 0.013, 0.011), white], [Vector3(-0.036, 1.712, 0.106), Vector3(0.019, 0.013, 0.011), white],
+		[Vector3(0.035, 1.711, 0.114), Vector3(0.009, 0.010, 0.006), dark], [Vector3(-0.035, 1.711, 0.114), Vector3(0.009, 0.010, 0.006), dark],
+		[Vector3(0.038, 1.736, 0.102), Vector3(0.024, 0.006, 0.010), hair], [Vector3(-0.038, 1.736, 0.102), Vector3(0.024, 0.006, 0.010), hair],
+		[Vector3(0, 1.690, 0.119), Vector3(0.036, 0.008, 0.009), white], [Vector3(0, 1.655, 0.120), Vector3(0.027, 0.007, 0.007), lips]]
 	var sp := SphereMesh.new()
 	sp.radius = 1.0
 	sp.height = 2.0
@@ -265,7 +625,13 @@ func _load_body() -> void:
 		var mi := MeshInstance3D.new()
 		mi.mesh = sp
 		mi.material_override = hair
-		mi.transform = inv * Transform3D(Basis(Vector3.RIGHT, c[2]) * Basis.from_scale(c[1]), c[0])
+		mi.transform = inv * Transform3D(Basis.from_euler(c[2]) * Basis.from_scale(c[1]), c[0])
+		at.add_child(mi)
+	for c in bits:
+		var mi := MeshInstance3D.new()
+		mi.mesh = sp
+		mi.material_override = c[2]
+		mi.transform = inv * Transform3D(Basis.from_scale(c[1]), c[0])
 		at.add_child(mi)
 
 
@@ -273,9 +639,9 @@ func _load_body() -> void:
 static func _suit_color(v: Vector3) -> Color:
 	var ax := absf(v.x)
 	if v.y > 1.52 and ax < 0.2:
-		return Color(0.80, 0.57, 0.42)
+		return Color(0.90, 0.64, 0.46)
 	if ax > 0.68 or v.y < 0.10:
-		return Color(0.80, 0.57, 0.42)
+		return Color(0.90, 0.64, 0.46)
 	if v.y > 1.33 and ax < 0.40:
 		return Color(0.95, 0.42, 0.14)
 	if v.y > 1.295 and v.y <= 1.33 and ax < 0.22:
@@ -361,10 +727,10 @@ func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:
 	m.material = mat
 	c.mesh = m
 	var g := Gradient.new()
-	g.set_color(0, Color(1, 1, 1, 0.55 if soft else 0.95))
+	g.set_color(0, Color(1, 1, 1, 0.34 if soft else 0.95))
 	g.set_color(1, Color(1, 1, 1, 0.0))
 	c.color_ramp = g
-	c.transparency = 1.0
+	c.layers = 0
 	add_child(c)
 	return c
 
@@ -398,6 +764,22 @@ static func _dot() -> GradientTexture2D:
 	g.set_color(1, Color(1, 1, 1, 0))
 	t.gradient = g
 	return t
+
+
+## Soft light from the beach side, on the surfer only, so he never goes grey against a low sun.
+func _fill_light() -> void:
+	# An omni, because a second directional light upsets the sun on the mobile renderer.
+	var l := OmniLight3D.new()
+	l.position = Vector3(-2.6, 2.2, -1.6)
+	l.omni_range = 7.0
+	l.omni_attenuation = 0.4
+	l.light_color = Color(1.0, 0.90, 0.78)
+	l.light_energy = 0.9
+	l.light_specular = 0.15
+	l.light_cull_mask = 2
+	add_child(l)
+	for m: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
+		m.layers = 3
 
 
 func _mat(c: Color, rough: float) -> StandardMaterial3D:

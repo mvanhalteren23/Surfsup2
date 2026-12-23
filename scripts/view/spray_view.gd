@@ -88,7 +88,7 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	m.material = mat
 	c.mesh = m
 	c.custom_aabb = AABB(Vector3(-40, -10, -40), Vector3(80, 40, 80))
-	c.transparency = 1.0
+	c.layers = 0
 	add_child(c)
 	return c
 
@@ -96,12 +96,13 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 ## Particles draw as a black clump for a frame or two the very first time they start. Keep them unseen
 ## until they have real positions and colours.
 static func settle(c: CPUParticles3D) -> void:
-	if c.transparency <= 0.0 or not c.emitting:
+	if c.layers != 0 or not c.emitting:
 		return
-	var n: int = c.get_meta("frames", 0) + 1
-	c.set_meta("frames", n)
-	if n > 4:
-		c.transparency = 0.0
+	var now := Engine.get_process_frames()
+	if not c.has_meta("since"):
+		c.set_meta("since", now)
+	if now - int(c.get_meta("since")) > 6:
+		c.layers = 1 # (GeometryInstance transparency does nothing on the mobile renderer)
 
 
 static func _puff() -> ImageTexture:
