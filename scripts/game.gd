@@ -34,6 +34,8 @@ var _hour := 8.0
 var _fps_t := 0.0
 var _fps_n := 0
 var _coached := 0
+## Landing reminders left to show.
+var _air_coach := 4
 
 
 func _ready() -> void:
@@ -239,13 +241,22 @@ func _drain() -> void:
 				hud.callout(name, 0.9)
 				sounds.shot("carve", clampf(e[2] * 0.28, 0.25, 0.95))
 				_buzz(22)
+			"clipped":
+				hud.callout("LIP CLIPPED YOU")
+				rider.burst(sim.pos + sim.normal * 1.2, Vector3(3, 2, 0))
+				sounds.shot("land", 0.6, 1.2)
+				cam.kick(0.6)
+				_buzz(70)
 			"launch":
 				rider.burst(sim.pos, sim.vel * 0.5 + Vector3.UP * 2.0)
 				sounds.shot("carve", 0.7, 1.25)
 				_buzz(25)
 			"air":
-				hud.callout("AIR  %.1f s" % e[1] if e[2] < 200.0 else "AIR %d" % (int(round(e[2] / 180.0)) * 180))
+				var t: String = "AIR  %.1f s" % e[1] if e[2] < 200.0 else "AIR %d" % (int(round(e[2] / 180.0)) * 180)
+				hud.callout(t if e[3] else t + "  (stiff)")
 				rider.burst(sim.pos, sim.normal * 6.0)
+				if e[3]:
+					_air_coach -= 1
 				sounds.shot("land", 0.9)
 				cam.kick(0.5)
 				_buzz(45)
@@ -290,6 +301,8 @@ func _guide(dt: float) -> void:
 				hud.hint("Whitewater! Point down the line and drive")
 			elif sim.tau > 0.3 and not sim.in_tube and lineup.wave.hollow_at(sim.pos.z) > 0.25:
 				hud.hint("Lip's throwing. Stay low")
+			elif not sim.in_tube and sim.tau > -2.4 and lineup.wave.hollow_at(sim.pos.z + 9.0) > 0.7 and sim.weight > -0.3:
+				hud.hint("Tube section! Go straight and hold LOAD to stall")
 			elif sim.tau < -4.2 and sim.ride_time > 2.5:
 				hud.hint("Too far ahead. Cut back to the pocket")
 			elif _coached <= 3 and sim.ride_time < 4.0:
@@ -298,6 +311,9 @@ func _guide(dt: float) -> void:
 				hud.hint("Right thumb: pull down to load a turn, let go to pop")
 			else:
 				hud.hint("")
+		BoardSim.Mode.AIR:
+			hud.thumbs([])
+			hud.hint("Pull down to LOAD for the landing" if _air_coach > 0 and sim._real_air and sim.vel.y < 1.0 else "")
 		BoardSim.Mode.WIPEOUT, BoardSim.Mode.DONE:
 			hud.thumbs([])
 			hud.hint("")

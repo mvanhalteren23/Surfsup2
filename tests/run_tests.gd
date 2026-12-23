@@ -83,14 +83,16 @@ func _initialize() -> void:
 	var fw := mk("REEF", 20, -1.2, 0.5, 7.0); run(fw, 3.0, func(s, _t): s.weight = 0.8)
 	var bk := mk("REEF", 20, -1.2, 0.5, 7.0); run(bk, 3.0, func(s, _t): s.weight = -0.8)
 	ok(fw.vel.z > bk.vel.z + 1.5, "weight forward is faster than weight back (%.1f vs %.1f)" % [fw.vel.z, bk.vel.z])
-	var tube := mk("REEF", 135, -0.8, 0.4, 9.0)
+	var tube := mk("REEF", 145, -0.8, 0.4, 9.0)
 	run(tube, 6.0, func(s, _t): s.weight = -0.7 if s.tau < 0.45 else 0.35)
 	ok(tube.tube_best > 1.0, "stalling on the hollow section gets you tubed (%.1f s)" % tube.tube_best)
 	var air := mk("REEF", 20, -1.2, 0.45, 8.0)
 	var seen := {"a": false}
 	run(air, 5.0, func(s, t):
 		if s.mode == BoardSim.Mode.AIR and t > 1.0: seen.a = true
+		s.weight = -1.0 if seen.a and s.mode == BoardSim.Mode.AIR else 0.0
 		s.stick = Vector2.ZERO if seen.a else (Vector2(-0.9, 0.5) if t < 0.7 else Vector2(0.95, 0.35)))
+	ok(air.clean_airs >= 1, "loading for the landing counts as clean")
 	ok(air.airs >= 1 and air.mode == BoardSim.Mode.RIDE, "bottom turn, off the lip, land it and keep riding")
 	# Same inputs, same ride. Ghosts, dailies and leaderboards depend on this.
 	var res := []

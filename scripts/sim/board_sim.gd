@@ -71,6 +71,8 @@ var paddle_power := 0.0
 var drift := Vector2.ZERO
 ## > 0 while being rolled by a broken wave.
 var tumble := 0.0
+## > 0 just after the lip clipped you. A second hit in that time takes you out.
+var clip_t := 0.0
 
 # --- ride log ---
 var ride_time := 0.0
@@ -79,6 +81,7 @@ var tube_time := 0.0
 var tube_best := 0.0
 var air_best := 0.0
 var airs := 0
+var clean_airs := 0
 var turns := 0
 var distance := 0.0
 ## [name, value] events for the HUD, sounds and haptics. The view drains this.
@@ -196,6 +199,8 @@ func _reset_log() -> void:
 	tube_best = 0.0
 	air_best = 0.0
 	airs = 0
+	clean_airs = 0
+	clip_t = 0.0
 	turns = 0
 	distance = 0.0
 	foam_meter = 0.0
@@ -540,14 +545,24 @@ func _land(gap_rate: float) -> void:
 	if big and (off > lerpf(0.6, 1.25, assist) or hard > lerpf(7.5, 12.5, assist)):
 		wipe("SIDEWAYS LANDING" if off > lerpf(0.6, 1.25, assist) else "LANDED TOO FLAT")
 		return
+	# Knees bent (thumb pulled down to LOAD) soaks up the landing and keeps your speed. Stiff legs cost
+	# you, and a stiff landing from high up throws you off.
+	var soft := weight < -0.3
+	if big and not soft and hard > lerpf(6.0, 10.5, assist):
+		wipe("STIFF LANDING")
+		return
 	if big and _real_air:
 		airs += 1
-		events.append(["air", _air_t, absf(rad_to_deg(air_spin))])
+		if soft:
+			clean_airs += 1
+		events.append(["air", _air_t, absf(rad_to_deg(air_spin)), soft])
 	mode = Mode.RIDE
 	mode_time = 1.0
 	fwd = f
 	# Knees soak up part of the hit.
 	vel -= normal * minf(0.0, vel.dot(normal)) * 0.35 * assist
+	if big and not soft:
+		vel *= lerpf(0.66, 0.80, assist)
 
 
 func _after_step(dt: float) -> void:
@@ -562,7 +577,7 @@ func _after_step(dt: float) -> void:
 			wipe("CAUGHT BY THE LIP")
 		return
 
-	popup_t = minf(1.0, popup_t + dt / 0.45)
+	popup_t = minf(1.0, popup_t + dt / 0.6)
 	_update_charge(dt)
 	ride_time += dt
 	distance += vel.z * dt
@@ -586,7 +601,8 @@ func _after_step(dt: float) -> void:
 	crouch = lerpf(crouch, want_crouch, minf(1.0, 9.0 * dt))
 
 	_track_turns(dt)
-	if mode == Mode.RIDE:
+	clip_t = maxf(0.0, clip_t - dt)
+	if mode == Mode.RIDE and clip_t < 1.9:
 		_check_lip(h)
 	if mode == Mode.WIPEOUT:
 		return
@@ -651,6 +667,14 @@ func _check_lip(h: float) -> void:
 		var p := wave.jet_point(pos.z, j)
 		var c := Geometry2D.get_closest_point_to_segment(hp, last, p)
 		if c.distance_to(hp) < tol:
+			var soft_lip := wave.hollow_at(pos.z) < 0.35
+			if soft_lip or (clip_t <= 0.0 and assist > 0.3):
+				# A crumbling lip only shoves you. A pitching one gives you one warning.
+				clip_t = 2.6
+				vel += Vector3(2.2, -1.6, 0.0)
+				vel.z *= 0.86
+				events.append(["clipped"])
+				return
 			wipe("LIP TO THE HEAD" if c.y > h * 0.35 else "CLIPPED BY THE CURTAIN")
 			return
 		last = p
