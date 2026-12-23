@@ -1,0 +1,427 @@
+extends Node3D
+## Wires the simulation to the screen. The sim always advances in fixed 1/60 s ticks, whatever the
+## display does, and the picture is interpolated between ticks.
+
+const TICK := 1.0 / 60.0
+const SAVE := "user://dawn2.cfg"
+## Bump when the feel defaults change, so old saved sliders don't hide the new tuning.
+const FEEL_VERSION := 2
+
+var lineup := Lineup.new()
+var sim: BoardSim
+var wave_view := WaveView.new()
+var rider := RiderView.new()
+var shore := ShoreView.new()
+var air := Atmosphere.new()
+var spray := SprayView.new()
+var cam := SurfCamera.new()
+var hud := Hud.new()
+var touch := TouchInput.new()
+var sounds := Sounds.new()
+var best := {}
+var playing := false
+## Tools and tests can drive the sim themselves.
+var autopilot := Callable()
+
+var _marker := MeshInstance3D.new()
+var _acc := 0.0
+var _prev := {}
+var _slow := 1.0
+var _paddle_btn := false
+var _summary_up := false
+var _set_called := false
+var _hour := 8.0
+var _fps_t := 0.0
+var _fps_n := 0
+var _coached := 0
+
+
+func _ready() -> void:
+	lineup.start("REEF", 1.0, 0.5, -0.6, 8.5, 1)
+	sim = BoardSim.new(lineup.wave)
+	add_child(wave_view)
+	wave_view.setup(lineup.wave)
+	add_child(air)
+	air.setup()
+	add_child(rider)
+	rider.setup()
+	add_child(shore)
+	shore.setup()
+	add_child(spray)
+	spray.setup()
+	add_child(_marker)
+	_build_marker()
+	cam.far = 1800.0
+	cam.near = 0.08
+	add_child(cam)
+	cam.make_current()
+	add_child(sounds)
+	var tl := CanvasLayer.new()
+	tl.layer = 0
+	add_child(tl)
+	tl.add_child(touch)
+	add_child(hud)
+	hud.next_wave.connect(back_to_lineup)
+	hud.paddle_out.connect(func(): start_session(hud.picks))
+	hud.thumb.connect(_on_thumb)
+	hud.setting_changed.connect(_on_setting)
+	hud.menu_opened.connect(func(): touch.release())
+	touch.zones = hud.thumb_zones()
+	touch.right_tap.connect(func(): if sim.is_wave_carrying(): sim.try_popup())
+	_load()
+	hud.load_settings(sim)
+	hud.refresh_menu()
+	start_session(hud.picks)
+	playing = false
+	hud.show_menu(true)
+
+
+func start_session(p: Dictionary) -> void:
+	var seed_v := int(Time.get_unix_time_from_system()) % 100000
+	lineup.start(p["break"], p["size"], p["tide"], p["wind"], p["hour"], seed_v)
+	_hour = p["hour"]
+	playing = true
+	_sit_at_peak()
+	_save()
+
+
+func back_to_lineup() -> void:
+	lineup.skip_to_next(13.0)
+	_hour = minf(19.0, _hour + 0.12)
+	_sit_at_peak()
+
+
+func _sit_at_peak() -> void:
+	var sp := lineup.takeoff_spot()
+	sim.wave = lineup.wave
+	sim.sit(sp.y + 7.0, sp.x - 6.0 - lineup.crest_x())
+	_summary_up = false
+	_set_called = false
+	_acc = 0.0
+	hud.hide_summary()
+	touch.enabled = true
+	touch.release()
+	rider.clear_wake()
+	cam.reset()
+	_new_wave_in_view()
+	air.set_hour(_hour, wave_view)
+	shore.set_tint(air.fog_color)
+	spray.set_tint(air.fog_color)
+	rider.set_tint(air.fog_color)
+	_prev = _snap()
+
+
+func _new_wave_in_view() -> void:
+	wave_view.set_wave(lineup.wave)
+	wave_view.set_swells(lineup.swells())
+
+
+func _snap() -> Dictionary:
+	return {"p": sim.pos, "f": sim.fwd, "n": sim.normal, "t": lineup.wave.time}
+
+
+func _process(dt: float) -> void:
+	dt = minf(dt, 0.1)
+	var run := playing and not hud.is_paused()
+	# Slow motion only for the big moments: a proper air.
+	var want := 0.55 if sim.mode == BoardSim.Mode.AIR and sim.gap > 1.0 else 1.0
+	_slow = lerpf(_slow, want, 1.0 - exp(-9.0 * dt))
+	if run:
+		_acc += dt * _slow
+	while _acc >= TICK:
+		_acc -= TICK
+		_prev = _snap()
+		tick()
+	var k := _acc / TICK
+	var p: Vector3 = _prev["p"].lerp(sim.pos, k)
+	var f: Vector3 = _prev["f"].slerp(sim.fwd, k).normalized() if _prev["f"].dot(sim.fwd) > -0.9 else sim.fwd
+	var n: Vector3 = _prev["n"].lerp(sim.normal, k).normalized()
+	render(lerpf(_prev["t"], lineup.wave.time, k), p, f, n, dt * _slow if run else 0.0)
+	sounds.sync(sim, dt, not run)
+	_guide(dt)
+	_watch_fps(dt)
+
+
+func tick() -> void:
+	if autopilot.is_valid():
+		autopilot.call(sim)
+	else:
+		sim.stick = touch.stick
+		if sim.mode == BoardSim.Mode.WAIT:
+			# You're looking out to sea: up = out the back, right = up the line.
+			sim.stick = Vector2(-touch.stick.y, -touch.stick.x)
+		sim.weight = touch.weight
+		sim.paddling = _paddle_btn
+	lineup.advance(TICK)
+	sim.step(TICK)
+	if sim.mode == BoardSim.Mode.WAIT and sim.pos.x < -maxf(30.0, lineup.wave.height * 8.0):
+		_hand_over()
+	_drain()
+
+
+## This one has gone by. The next wave becomes the frame everything is drawn in.
+func _hand_over() -> void:
+	var wx := lineup.crest_x() + sim.pos.x
+	var old := sim.pos.x
+	lineup.next_wave()
+	sim.change_wave(lineup.wave, wx - lineup.crest_x())
+	cam.shift_x(sim.pos.x - old)
+	_new_wave_in_view()
+	_set_called = false
+	_prev = _snap()
+
+
+func render(t: float, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
+	wave_view.sync(t, p)
+	rider.sync(sim, p, f, n, dt)
+	var cx := lineup.crest_x()
+	shore.sync(cx)
+	spray.sync(lineup.wave, lineup.wave.break_z())
+	cam.sync(sim, p, maxf(dt, 0.0001))
+	var sp := lineup.takeoff_spot()
+	var mx := sp.x - cx
+	_marker.visible = playing and sim.mode == BoardSim.Mode.WAIT and sim.assist > 0.25 and mx > 4.0
+	_marker.position = Vector3(mx, 0.12, sp.y)
+	_marker.rotation.y += dt * 0.6
+
+
+func _on_thumb(id: String, on: bool) -> void:
+	if not playing:
+		return
+	match id:
+		"paddle":
+			_paddle_btn = on
+			if on:
+				sim.stroke(true)
+		"stand":
+			if on:
+				sim.try_popup()
+		"go":
+			if on:
+				sim.go()
+		"dive":
+			if on:
+				sim.dive()
+
+
+func _drain() -> void:
+	for e in sim.events:
+		match e[0]:
+			"go":
+				sounds.shot("paddle", 0.8)
+			"stroke":
+				sounds.shot("paddle", 0.35 + 0.45 * e[1])
+				_buzz(12)
+			"missed":
+				hud.callout("IT ROLLED UNDER YOU")
+			"dive":
+				sounds.shot("dive", 0.8)
+			"washed":
+				hud.callout("WASHED IN")
+				sounds.shot("wipeout", 0.7, 1.2)
+				cam.kick(0.7)
+				_buzz(80)
+			"popup":
+				hud.callout("CRITICAL DROP" if e[1] > 0.22 else "UP AND RIDING")
+				sounds.shot("popup", 0.8)
+				_coached += 1
+				_buzz(30)
+			"early_stand":
+				hud.callout("TOO EARLY")
+			"pop":
+				touch.flash = 1.0
+				sounds.shot("pop", 0.35 + 0.5 * e[1], 0.9 + 0.3 * e[1])
+				_buzz(int(18 + 30 * e[1]))
+			"turn":
+				var name := "BOTTOM TURN" if e[3] < 0.35 else ("TOP TURN" if e[3] > 0.68 else "CARVE")
+				if e[1] > 2.5:
+					name = "CUTBACK"
+				hud.callout(name, 0.9)
+				sounds.shot("carve", clampf(e[2] * 0.28, 0.25, 0.95))
+				_buzz(22)
+			"launch":
+				rider.burst(sim.pos, sim.vel * 0.5 + Vector3.UP * 2.0)
+				sounds.shot("carve", 0.7, 1.25)
+				_buzz(25)
+			"air":
+				hud.callout("AIR  %.1f s" % e[1] if e[2] < 200.0 else "AIR %d" % (int(round(e[2] / 180.0)) * 180))
+				rider.burst(sim.pos, sim.normal * 6.0)
+				sounds.shot("land", 0.9)
+				cam.kick(0.5)
+				_buzz(45)
+			"tube":
+				hud.callout("TUBE  %.1f s" % e[1])
+				sounds.shot("spit", 0.9)
+				_buzz(60)
+			"wipeout":
+				rider.burst(sim.pos, Vector3(1, 7, 1))
+				sounds.shot("wipeout", 0.95)
+				cam.kick(1.0)
+				_buzz(120)
+	sim.events.clear()
+
+
+func _guide(dt: float) -> void:
+	hud.sync(sim, dt)
+	touch.charge = sim.charge
+	touch.paddle_mode = sim.mode in [BoardSim.Mode.WAIT, BoardSim.Mode.PRONE] or not playing
+	if not playing:
+		hud.thumbs([])
+		hud.hint("")
+		return
+	match sim.mode:
+		BoardSim.Mode.WAIT:
+			_guide_lineup()
+		BoardSim.Mode.PRONE:
+			var ready := sim.is_wave_carrying()
+			hud.thumbs(["paddle", "stand"])
+			hud.ring(sim.paddle_power)
+			hud.pulse("stand", ready)
+			hud.info(_wave_text())
+			if ready:
+				hud.hint("It has you. STAND UP!")
+			elif sim.paddle_power < 0.7:
+				hud.hint("Tap PADDLE in rhythm to fill the ring")
+			else:
+				hud.hint("Good. Keep it full until the wave lifts you")
+		BoardSim.Mode.RIDE:
+			hud.thumbs([])
+			if sim.foam_meter > 0.25:
+				hud.hint("Whitewater! Point down the line and drive")
+			elif sim.tau > 0.3 and not sim.in_tube and lineup.wave.hollow_at(sim.pos.z) > 0.25:
+				hud.hint("Lip's throwing. Stay low")
+			elif sim.tau < -4.2 and sim.ride_time > 2.5:
+				hud.hint("Too far ahead. Cut back to the pocket")
+			elif _coached <= 3 and sim.ride_time < 4.0:
+				hud.hint("Push left and right to carve the face")
+			elif _coached <= 3 and sim.ride_time < 9.0:
+				hud.hint("Right thumb: pull down to load a turn, let go to pop")
+			else:
+				hud.hint("")
+		BoardSim.Mode.WIPEOUT, BoardSim.Mode.DONE:
+			hud.thumbs([])
+			hud.hint("")
+			if not _summary_up and (sim.mode_time > 1.5 or sim.mode == BoardSim.Mode.DONE):
+				_end_ride()
+		_:
+			hud.thumbs([])
+			hud.hint("")
+
+
+func _guide_lineup() -> void:
+	var wx := lineup.crest_x() + sim.pos.x
+	var eta := lineup.eta(wx)
+	var w := lineup.current()
+	hud.info(_wave_text() + "\n%s   %s" % [lineup.tide_name(), lineup.wind_name()])
+	if int(w["n"]) == 1 and eta < 15.0 and not _set_called:
+		_set_called = true
+		hud.callout("SET COMING", 2.0)
+		sounds.shot("set", 0.7)
+	# How far through its life the wave will be when it gets here.
+	var h := lineup.wave.height_at(sim.pos.z)
+	var tau_here := sim.tau + eta / sqrt(h / 9.81)
+	var broken := tau_here > 0.9
+	if broken and eta > -0.5 and eta < 4.5:
+		hud.thumbs(["dive"])
+		hud.pulse("dive", eta < 1.3)
+		hud.hint("It'll break on you. DIVE as it reaches you" if sim.tumble <= 0.0 else "")
+		return
+	hud.thumbs(["go"])
+	var good := eta > 2.8 and eta < 6.5
+	hud.pulse("go", good)
+	if eta > 9.0 or eta < 1.2:
+		hud.dim("go", true)
+	var sp := lineup.takeoff_spot()
+	var dz := sp.y - sim.pos.z
+	if sim.tumble > 0.0:
+		hud.hint("")
+	elif eta < 1.2:
+		hud.hint("Let that one go")
+	elif good:
+		hud.hint("Take it? Hit GO" if absf(dz) < 26.0 else "GO, or wait for one closer to you")
+	elif absf(dz) > 9.0:
+		hud.hint("Peak is %d m to your %s" % [roundi(absf(dz)), "left" if dz > 0.0 else "right"])
+	else:
+		hud.hint("You're in the spot. Wait for it")
+
+
+func _wave_text() -> String:
+	var w := lineup.current()
+	var eta := maxf(0.0, lineup.eta(lineup.crest_x() + sim.pos.x))
+	return "Wave %d of %d   %d ft   %d s" % [w["n"], w["of"], Lineup.feet(lineup.break_id, w["size"]), roundi(eta)]
+
+
+func _end_ride() -> void:
+	_summary_up = true
+	touch.enabled = false
+	touch.release()
+	best["distance"] = maxf(best.get("distance", 0.0), sim.distance)
+	best["tube"] = maxf(best.get("tube", 0.0), sim.tube_best)
+	_save()
+	var title := sim.wipe_reason.capitalize() if sim.mode == BoardSim.Mode.WIPEOUT else "Clean ride"
+	var w := lineup.current()
+	hud.show_summary(sim, title, "%d ft, wave %d of %d" % [Lineup.feet(lineup.break_id, w["size"]), w["n"], w["of"]], best)
+
+
+func _build_marker() -> void:
+	var t := TorusMesh.new()
+	t.inner_radius = 2.3
+	t.outer_radius = 2.55
+	t.rings = 40
+	t.ring_segments = 6
+	_marker.mesh = t
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(1.0, 0.62, 0.22, 0.85)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_marker.material_override = m
+	_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## Keeps the frame rate up by drawing the 3D view at a lower resolution when the phone needs it.
+func _watch_fps(dt: float) -> void:
+	_fps_t += dt
+	_fps_n += 1
+	if _fps_t < 2.0:
+		return
+	var fps := _fps_n / _fps_t
+	_fps_t = 0.0
+	_fps_n = 0
+	var vp := get_viewport()
+	if fps < 53.0 and vp.scaling_3d_scale > 0.6:
+		vp.scaling_3d_scale = maxf(0.6, vp.scaling_3d_scale - 0.1)
+
+
+func _on_setting() -> void:
+	hud.apply_settings(sim)
+	_save()
+
+
+func _buzz(ms: int) -> void:
+	Input.vibrate_handheld(ms)
+
+
+func _save() -> void:
+	var c := ConfigFile.new()
+	for k in best:
+		c.set_value("best", k, best[k])
+	for k in hud.picks:
+		c.set_value("session", k, hud.picks[k])
+	c.set_value("feel", "version", FEEL_VERSION)
+	for s in Hud.SETTINGS:
+		c.set_value("feel", s[1], sim.get(s[1]))
+	c.save(SAVE)
+
+
+func _load() -> void:
+	var c := ConfigFile.new()
+	if c.load(SAVE) != OK:
+		return
+	if c.has_section("best"):
+		for k in c.get_section_keys("best"):
+			best[k] = c.get_value("best", k)
+	for k in hud.picks:
+		hud.picks[k] = c.get_value("session", k, hud.picks[k])
+	if int(c.get_value("feel", "version", 0)) == FEEL_VERSION:
+		for s in Hud.SETTINGS:
+			sim.set(s[1], c.get_value("feel", s[1], sim.get(s[1])))
