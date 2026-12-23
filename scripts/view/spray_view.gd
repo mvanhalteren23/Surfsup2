@@ -28,6 +28,8 @@ func set_tint(c: Color) -> void:
 
 
 func sync(w: Wave, bz: float) -> void:
+	for c: CPUParticles3D in [_boil, _lip, _plume]:
+		settle(c)
 	var h := w.height_at(bz)
 	var live := w.time > -1.0 and bz < w.ride_length + w.shift
 	# Whitewater where the lip has already landed.
@@ -86,8 +88,20 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	m.material = mat
 	c.mesh = m
 	c.custom_aabb = AABB(Vector3(-40, -10, -40), Vector3(80, 40, 80))
+	c.transparency = 1.0
 	add_child(c)
 	return c
+
+
+## Particles draw as a black clump for a frame or two the very first time they start. Keep them unseen
+## until they have real positions and colours.
+static func settle(c: CPUParticles3D) -> void:
+	if c.transparency <= 0.0 or not c.emitting:
+		return
+	var n: int = c.get_meta("frames", 0) + 1
+	c.set_meta("frames", n)
+	if n > 4:
+		c.transparency = 0.0
 
 
 static func _puff() -> ImageTexture:

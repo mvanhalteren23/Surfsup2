@@ -284,6 +284,8 @@ static func _suit_color(v: Vector3) -> Color:
 
 
 func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt: float) -> void:
+	for c: CPUParticles3D in [_spray, _drops, _splash]:
+		SprayView.settle(c)
 	var riding := sim.mode == BoardSim.Mode.RIDE and sim.gap < 0.06
 	var power := clampf((absf(sim.side_g) - 0.5) * 0.7, 0.0, 1.0) * clampf((sim.speed_water - 4.0) / 8.0, 0.0, 1.0)
 	_spray.emitting = riding and power > 0.08
@@ -362,6 +364,7 @@ func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:
 	g.set_color(0, Color(1, 1, 1, 0.55 if soft else 0.95))
 	g.set_color(1, Color(1, 1, 1, 0.0))
 	c.color_ramp = g
+	c.transparency = 1.0
 	add_child(c)
 	return c
 
