@@ -73,6 +73,8 @@ var drift := Vector2.ZERO
 var tumble := 0.0
 ## > 0 just after the lip clipped you. A second hit in that time takes you out.
 var clip_t := 0.0
+## 1 = solid on your feet, 0 = you're off. Only steering keeps it up; standing still loses it.
+var balance := 1.0
 
 # --- ride log ---
 var ride_time := 0.0
@@ -98,6 +100,8 @@ var _real_air := false
 var _load_t := 0.0
 var _stroke_t := 1.0
 var _dive_t := 0.0
+var _still_ref := Vector2.ZERO
+var _still_t := 0.0
 var _spin_armed := false
 
 
@@ -201,6 +205,9 @@ func _reset_log() -> void:
 	airs = 0
 	clean_airs = 0
 	clip_t = 0.0
+	balance = 1.0
+	_still_ref = Vector2.ZERO
+	_still_t = 0.0
 	turns = 0
 	distance = 0.0
 	foam_meter = 0.0
@@ -402,7 +409,7 @@ func _substep(dt: float) -> void:
 		area *= 1.0 - 0.45 * weight
 	else:
 		# Crouching into a turn is free. Sitting on the tail in a straight line is a brake.
-		area *= 1.0 + 4.2 * weight * weight * (1.0 - smoothstep(0.2, 0.6, maxf(absf(bank), absf(stick.x)))) * smoothstep(0.12, 0.5, _load_t)
+		area *= 1.0 + 12 * weight * weight * (1.0 - smoothstep(0.2, 0.6, maxf(absf(bank), absf(stick.x)))) * smoothstep(0.12, 0.5, _load_t)
 	area *= 1.0 + 2.6 * smoothstep(4.2, 1.6, spd)
 	area *= 1.0 + 1.6 * foam
 	var drag := RHO_HALF * area * spd * spd / mass + absf(side_acc) * 0.055
@@ -417,7 +424,10 @@ func _substep(dt: float) -> void:
 		# Pushing through a loaded rail turns leg strength into speed: good turns pay, coasting doesn't.
 		acc += fwd * drive * clampf(absf(side_g) - 0.75, 0.0, 1.6)
 		# The pocket carries you along with it when a big turn leaves you a little deep.
-		acc.z += 3.4 * assist * smoothstep(-0.9, 0.4, tau) * smoothstep(wave.peel_at(pos.z) + 1.0, wave.peel_at(pos.z) - 4.0, vel.z) * (1.0 - foam) * (0.25 if weight < -0.3 and absf(stick.x) < 0.3 else 1.0)
+		acc.z += 3.0 * assist * smoothstep(-0.9, 0.4, tau) * smoothstep(wave.peel_at(pos.z) + 1.0, wave.peel_at(pos.z) - 4.0, vel.z) * (1.0 - foam) * (0.25 if weight < -0.3 and absf(stick.x) < 0.3 else 1.0)
+		# Coming out of a cutback: legs drive you back the way you want to go.
+		if stick.y > 0.2 and stick.length() > 0.1:
+			acc.z += 3.0 * assist * stick.y * smoothstep(4.0, 0.0, vel.z) * (1.0 - 0.6 * foam)
 		acc += fwd * 1.6 * maxf(weight, 0.0) * smoothstep(0.05, 0.3, height_frac())
 
 	acc += _crest_save(w.normalized())
@@ -498,6 +508,8 @@ func _launch() -> void:
 	_real_air = false
 	_spin_armed = false
 	if vel.y > 1.4 and height_frac() > 0.7:
+		# The lip soaks up most of the climb. A big air takes a big run-up.
+		vel.y = minf(vel.y * 0.66, 6.2)
 		# The pitching lip kicks the board out in front of the wave, so the arc comes down on the face.
 		var hang := 2.0 * vel.y / G + 0.25
 		var land_x := wave.height_at(pos.z) * 0.42
@@ -579,6 +591,9 @@ func _after_step(dt: float) -> void:
 
 	popup_t = minf(1.0, popup_t + dt / 0.6)
 	_update_charge(dt)
+	_update_balance(dt)
+	if mode == Mode.WIPEOUT:
+		return
 	ride_time += dt
 	distance += vel.z * dt
 	top_speed = maxf(top_speed, ground_speed())
@@ -635,6 +650,26 @@ func _after_step(dt: float) -> void:
 		_finish("channel")
 
 
+## Surfing is constant correction. Let go of the stick, or freeze it in one place, and you start to
+## wobble and then fall. Any real movement of the stick steadies you again.
+func _update_balance(dt: float) -> void:
+	if mode != Mode.RIDE or popup_t < 1.0:
+		return
+	if stick.distance_to(_still_ref) > 0.35:
+		_still_ref = stick
+		_still_t = 0.0
+	_still_t += dt
+	var hands_off := stick.length() < 0.1
+	var grace := 0.5 if hands_off else (3.0 if in_tube else 1.8)
+	if _still_t < grace:
+		balance = minf(1.0, balance + 1.6 * dt)
+		return
+	balance -= dt / (lerpf(1.3, 2.2, assist) if hands_off else lerpf(2.2, 4.0, assist))
+	if balance <= 0.0:
+		balance = 0.0
+		wipe("LOST YOUR BALANCE")
+
+
 ## The spring in the legs. Loads faster with the rail buried, releases when the thumb lets go.
 func _update_charge(dt: float) -> void:
 	if weight < -0.3:
@@ -648,7 +683,7 @@ func _update_charge(dt: float) -> void:
 			var timing := lerpf(0.55, 1.0, smoothstep(0.4, 1.4, absf(side_g)))
 			vel += fwd * pop_power * charge * timing
 			if height_frac() > 0.62 and vel.y > 0.5:
-				vel += Vector3.UP * 2.4 * charge
+				vel += Vector3.UP * 1.3 * charge
 			events.append(["pop", charge * timing])
 		charge = 0.0
 	charge = maxf(0.0, charge - dt * 2.0)

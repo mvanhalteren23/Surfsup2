@@ -69,7 +69,7 @@ func _ready() -> void:
 	hud.setting_changed.connect(_on_setting)
 	hud.menu_opened.connect(func(): touch.release())
 	touch.zones = hud.thumb_zones()
-	touch.right_tap.connect(func(): if sim.is_wave_carrying(): sim.try_popup())
+	touch.tapped.connect(func(): if sim.is_wave_carrying(): sim.try_popup())
 	_load()
 	hud.load_settings(sim)
 	hud.refresh_menu()
@@ -148,11 +148,13 @@ func tick() -> void:
 	if autopilot.is_valid():
 		autopilot.call(sim)
 	else:
-		sim.stick = touch.stick
-		if sim.mode == BoardSim.Mode.WAIT:
-			# You're looking out to sea: up = out the back, right = up the line.
+		if sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]:
+			RideControl.apply(sim, touch.stick)
+		elif sim.mode == BoardSim.Mode.WAIT:
+			# Same view, same stick: up = out to sea, left = down the line.
 			sim.stick = Vector2(-touch.stick.y, -touch.stick.x)
-		sim.weight = touch.weight
+		else:
+			sim.stick = Vector2(0.0, -touch.stick.x)
 		sim.paddling = _paddle_btn
 	lineup.advance(TICK)
 	sim.step(TICK)
@@ -275,7 +277,7 @@ func _drain() -> void:
 func _guide(dt: float) -> void:
 	hud.sync(sim, dt)
 	touch.charge = sim.charge
-	touch.paddle_mode = sim.mode in [BoardSim.Mode.WAIT, BoardSim.Mode.PRONE] or not playing
+	touch.show_stick = playing
 	if not playing:
 		hud.thumbs([])
 		hud.hint("")
@@ -297,23 +299,27 @@ func _guide(dt: float) -> void:
 				hud.hint("Good. Keep it full until the wave lifts you")
 		BoardSim.Mode.RIDE:
 			hud.thumbs([])
-			if sim.foam_meter > 0.25:
-				hud.hint("Whitewater! Point down the line and drive")
+			if sim.balance < 0.75:
+				hud.hint("Keep moving! You're losing your balance")
+				if sim.balance < 0.5 and Engine.get_process_frames() % 12 == 0:
+					_buzz(15)
+			elif sim.foam_meter > 0.25:
+				hud.hint("Whitewater! Push left and race ahead")
 			elif sim.tau > 0.3 and not sim.in_tube and lineup.wave.hollow_at(sim.pos.z) > 0.25:
 				hud.hint("Lip's throwing. Stay low")
-			elif not sim.in_tube and sim.tau > -2.4 and lineup.wave.hollow_at(sim.pos.z + 9.0) > 0.7 and sim.weight > -0.3:
-				hud.hint("Tube ahead! Go straight, hold LOAD")
-			elif sim.tau < -4.2 and sim.ride_time > 2.5:
-				hud.hint("Too far ahead. Cut back to the pocket")
+			elif not sim.in_tube and sim.tau > -2.4 and lineup.wave.hollow_at(sim.pos.z + 9.0) > 0.7:
+				hud.hint("Tube ahead! Pull right to slow down")
+			elif sim.tau < -5.0 and sim.ride_time > 2.5:
+				hud.hint("Too far ahead. Pull right to cut back")
 			elif _coached <= 3 and sim.ride_time < 4.0:
-				hud.hint("Push left and right to carve the face")
+				hud.hint("Up to climb, down to drop. Keep carving!")
 			elif _coached <= 3 and sim.ride_time < 9.0:
-				hud.hint("Right thumb: pull down to load a turn, let go to pop")
+				hud.hint("Down then up builds speed")
 			else:
 				hud.hint("")
 		BoardSim.Mode.AIR:
 			hud.thumbs([])
-			hud.hint("Pull down to LOAD for the landing" if _air_coach > 0 and sim._real_air and sim.vel.y < 1.0 else "")
+			hud.hint("Hold down to land it" if _air_coach > 0 and sim._real_air and sim.vel.y < 1.0 else "")
 		BoardSim.Mode.WIPEOUT, BoardSim.Mode.DONE:
 			hud.thumbs([])
 			hud.hint("")

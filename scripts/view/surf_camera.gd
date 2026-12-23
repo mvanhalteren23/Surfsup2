@@ -1,7 +1,8 @@
 class_name SurfCamera
 extends Camera3D
-## Sitting: behind you, looking out to sea. Riding: behind the rider looking down the line with the wave
-## on the right, so "right = up the face" never flips. In the tube it drops in low behind you.
+## Always on the beach side looking at the wave, so on screen up is up the face and left is down the line,
+## from the lineup to the kick-out. While riding it follows along the wave but only partly up and down,
+## so you see yourself climb and drop. In the tube it drops in low behind you.
 
 var _look := Vector3.ZERO
 var _ready_once := false
@@ -22,10 +23,10 @@ func kick(a: float) -> void:
 func sync(sim: BoardSim, p: Vector3, dt: float) -> void:
 	_t += dt
 	var h := sim.wave.height_at(p.z)
-	var off := Vector3(4.0, 2.1, -6.4)
-	var look := Vector3(-0.5, 0.75, 6.0)
+	var off := Vector3(9.4, 2.2, -4.6)
+	var look := Vector3(-1.0, 0.3, 1.7)
 	var smooth := 7.0
-	var want_fov := lerpf(60.0, 76.0, clampf((sim.ground_speed() - 8.0) / 10.0, 0.0, 1.0))
+	var want_fov := lerpf(56.0, 66.0, clampf((sim.ground_speed() - 8.0) / 10.0, 0.0, 1.0))
 	match sim.mode:
 		BoardSim.Mode.WAIT:
 			off = Vector3(6.4, 1.7, 1.5)
@@ -33,14 +34,14 @@ func sync(sim: BoardSim, p: Vector3, dt: float) -> void:
 			smooth = 3.2
 			want_fov = 47.0
 		BoardSim.Mode.PRONE:
-			# Swing round so you can see the wave coming up behind you.
-			off = Vector3(4.4, 1.9, -5.4)
-			look = Vector3(-3.4, 0.9, 2.4)
+			# The wave comes up behind you in full view.
+			off = Vector3(7.4, 2.0, -2.8)
+			look = Vector3(-3.0, 0.8, 1.0)
 			smooth = 3.4
 			want_fov = 68.0
 		BoardSim.Mode.AIR:
-			off = Vector3(5.2, 1.5, -6.6)
-			look = Vector3(-0.2, 0.3, 4.5)
+			off = Vector3(10.0, 1.8, -4.8)
+			look = Vector3(-0.6, 0.2, 1.6)
 		BoardSim.Mode.WIPEOUT, BoardSim.Mode.DONE:
 			off = Vector3(8.0, 3.4, -6.5)
 			look = Vector3(0, 0.6, 2.0)
@@ -53,12 +54,17 @@ func sync(sim: BoardSim, p: Vector3, dt: float) -> void:
 	want_fov = lerpf(want_fov, 86.0, tb)
 	smooth = lerpf(smooth, 11.0, tb)
 
-	var target := p + off
+	# Riding: hang the view on the wave, not the rider, so climbing and dropping show on screen.
+	var a := p
+	if sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]:
+		var k_wave := 0.68 * (1.0 - tb)
+		a = p.lerp(Vector3(h * 0.72, h * 0.42, p.z), k_wave)
+	var target := a + off
 	var surf_y := sim.wave.chop
 	if target.x < h * (Wave.FLAT - 1.0) and target.x > -h * Wave.BACK:
 		surf_y = sim.wave.point(target.z, sim.wave.find_q(target)).y
 	target.y = maxf(target.y, surf_y + lerpf(1.0, 0.45, tb))
-	var lk := p + look
+	var lk := a + look
 	if not _ready_once:
 		position = target
 		_look = lk

@@ -290,7 +290,7 @@ func _stand_pose(sim: BoardSim) -> Array:
 		hip.y -= 0.20 * k2
 		up = up.lerp(Vector3(-0.6, 0.8, -0.2).normalized(), k2)
 		hb = hb.lerp(hip + Vector3(-0.05, 0.72, 0.06), k2)
-	var rough := clampf(sim.foam_meter * 1.4, 0.0, 1.0)
+	var rough := clampf(maxf(sim.foam_meter * 1.4, 1.15 - sim.balance * 1.3), 0.0, 1.0)
 	if rough > 0.02:
 		hip += Vector3(sin(_t * 17.0), sin(_t * 23.0), 0) * 0.05 * rough
 		hf += Vector3(sin(_t * 13.0), cos(_t * 19.0), sin(_t * 11.0)) * 0.17 * rough
