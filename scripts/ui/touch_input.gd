@@ -27,6 +27,11 @@ var balance := 1.0
 var ideal := 0.0
 var ideal_a := 0.0
 
+## The balance bar: marker -1..1, 0..1 how visible, 0..1 how hard it has got.
+var tip := 0.0
+var tip_a := 0.0
+var tip_hard := 0.0
+
 var _zone_touch := {}
 var _zone_from := {}
 ## Per stick: finger, base, finger position, start, seconds held.
@@ -151,6 +156,30 @@ func _draw() -> void:
 	_pad(0, Vector2(190, size.y - 180), "STEER")
 	if dual:
 		_pad(1, Vector2(size.x - 190, size.y - 180), "WEIGHT")
+	if tip_a > 0.02:
+		_bar()
+
+
+## Keep the marker in the middle with the right thumb.
+func _bar() -> void:
+	var w := minf(500.0, size.x - 640.0)
+	var c := Vector2(size.x * 0.5, size.y - 96.0)
+	var edge := absf(tip)
+	if edge > 0.6:
+		c += Vector2(sin(Time.get_ticks_msec() * 0.07), cos(Time.get_ticks_msec() * 0.09)) * 5.0 * (edge - 0.6) / 0.4
+	var h := 26.0
+	var box := Rect2(c - Vector2(w * 0.5, h * 0.5), Vector2(w, h))
+	draw_rect(box.grow(7), Color(0.02, 0.08, 0.12, 0.62 * tip_a))
+	var n := 40
+	for k in n:
+		var t := (k + 0.5) / n * 2.0 - 1.0
+		var col := COOL.lerp(Color(1.0, 0.80, 0.25), smoothstep(0.22, 0.55, absf(t))).lerp(Color(1.0, 0.24, 0.18), smoothstep(0.58, 0.88, absf(t)))
+		draw_rect(Rect2(box.position + Vector2(w * k / n, 0), Vector2(w / n + 0.6, h)), Color(col, (0.62 + 0.3 * tip_hard) * tip_a))
+	draw_rect(Rect2(c - Vector2(1.5, h * 0.5 + 5), Vector2(3, h + 10)), Color(1, 1, 1, 0.75 * tip_a))
+	var m := c + Vector2(tip * w * 0.5, 0)
+	draw_circle(m, 24.0, Color(0.02, 0.08, 0.12, 0.8 * tip_a))
+	draw_circle(m, 19.0, Color(Color.WHITE.lerp(Color(1.0, 0.35, 0.25), smoothstep(0.5, 0.85, edge)), tip_a))
+	draw_string(get_theme_default_font(), c + Vector2(-100, -30), "BALANCE", HORIZONTAL_ALIGNMENT_CENTER, 200, 20, Color(1, 1, 1, 0.8 * tip_a))
 
 
 func _pad(i: int, rest: Vector2, title: String) -> void:
@@ -182,7 +211,13 @@ func _pad(i: int, rest: Vector2, title: String) -> void:
 		# Balance runs round the rim.
 		var bc := Color(1.0, 0.28, 0.2).lerp(COOL, smoothstep(0.25, 0.75, balance))
 		draw_arc(base, STICK_R + 11.0, -PI / 2, -PI / 2 + TAU * balance, 56, Color(bc, 0.85), 7.0, true)
-		if ideal_a > 0.05:
+		if tip_a > 0.05:
+			# Which way to push right now.
+			for d in [-1.0, 1.0]:
+				var on := clampf(-tip * d * 2.2, 0.0, 1.0) * tip_a
+				var x := base + Vector2(d * (STICK_R - 4), 0)
+				draw_colored_polygon([x + Vector2(d * 16, 0), x + Vector2(-d * 4, -15), x + Vector2(-d * 4, 15)], Color(HOT.lerp(Color.WHITE, 0.2), 0.25 + 0.75 * on))
+		elif ideal_a > 0.05:
 			draw_arc(base + Vector2(v.x * STICK_R * 0.8, -ideal * STICK_R * 0.8), 36.0, 0, TAU, 40, Color(COOL, 0.75 * ideal_a), 4.0, true)
 	if idle:
 		var f := get_theme_default_font()

@@ -2,7 +2,10 @@ class_name Sounds
 extends Node
 ## Loops that follow the ride (speed, tube, air, how close the break is) plus one-shots.
 
-const LOOPS := ["ocean", "rush", "tube", "wind", "break"]
+const LOOPS := ["ocean", "rush", "tube", "wind", "break", "rain", "gale"]
+var weather := "clear"
+## [seconds until heard, loudness]
+var _rumbles: Array = []
 var muted := false
 var _loops := {}
 var _pool: Array[AudioStreamPlayer] = []
@@ -53,7 +56,19 @@ func sync(sim: BoardSim, dt: float, paused: bool) -> void:
 	_level("rush", (0.10 + 0.55 * sp + 0.25 * clampf(absf(sim.side_g) * 0.4, 0, 1)) if riding else 0.0, 0.75 + 0.6 * sp, dt, paused)
 	_level("tube", 0.95 if sim.in_tube else 0.0, 1.0, dt, paused)
 	_level("wind", 0.55 if sim.mode == BoardSim.Mode.AIR else 0.15 * sp * float(riding), 0.9 + 0.4 * sp, dt, paused)
+	_level("rain", {"rain": 0.42, "storm": 0.55}.get(weather, 0.0) * (0.45 if sim.in_tube else 1.0), 1.0, dt, paused)
+	_level("gale", (0.32 + 0.55 * sim.wave.gust_now()) if weather == "storm" else 0.0, 0.9 + 0.35 * sim.wave.gust_now(), dt, paused)
+	for i in range(_rumbles.size() - 1, -1, -1):
+		_rumbles[i][0] -= dt
+		if _rumbles[i][0] <= 0.0:
+			if not paused:
+				shot("thunder%d" % (randi() % 2), 0.45 + 0.5 * _rumbles[i][1], 0.85 + 0.2 * _rumbles[i][1])
+			_rumbles.remove_at(i)
 	_level("break", roar * (0.45 if sim.in_tube else 0.7), 0.9 + 0.15 * minf(1.0, 3.6 / h), dt, paused)
+
+
+func thunder(delay: float, power: float) -> void:
+	_rumbles.append([delay, power])
 
 
 func _level(n: String, v: float, pitch: float, dt: float, paused: bool) -> void:

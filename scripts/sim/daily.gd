@@ -27,6 +27,28 @@ const LAST := {
 }
 
 
+## kind: [chance in 100, name, what to expect, score multiplier]
+const WEATHER := {
+	"storm": [20, "STORM", "Bigger, rougher, and the gusts shove you. Points x1.3", 1.3],
+	"rain": [12, "Rain", "Grey and wet. Points x1.1", 1.1],
+	"fog": [10, "Fog", "You won't see the next section coming. Points x1.1", 1.1],
+	"clear": [58, "", "", 1.0],
+}
+
+
+static func weather(day: int) -> String:
+	var r := RandomNumberGenerator.new()
+	r.seed = day * 6101 + 90001
+	for i in 3:
+		r.randi()
+	var roll := r.randi_range(0, 99)
+	for k in WEATHER:
+		roll -= int(WEATHER[k][0])
+		if roll < 0:
+			return k
+	return "clear"
+
+
 ## Days since 1970 on this phone's calendar. A new wave comes at local midnight.
 static func today() -> int:
 	var d := Time.get_date_dict_from_system()
@@ -73,6 +95,17 @@ static func make(day: int) -> Dictionary:
 		"height": snappedf(height, 0.01), "sections": sections, "length": length,
 		"tide": tide, "wind": wind, "hour": hour,
 	}
+	var sky := weather(day)
+	out["weather"] = sky
+	out["mult"] = WEATHER[sky][3]
+	out["gusts"] = 0.0
+	if sky == "storm":
+		out["height"] = snappedf(minf(height * 1.12, maxf(height, 6.9)), 0.01)
+		out["gusts"] = 0.8
+		# A gale: up the face where it needs to stay hollow, onto it everywhere else.
+		out["wind"] = -0.9 if style in ["barrel", "playground", "heavy"] else 0.42
+	elif sky == "fog":
+		out["wind"] = -0.05
 	# Two goals that suit the wave, then a score to chase.
 	var kinds: Array = s[4].duplicate()
 	var goals := []
@@ -101,8 +134,8 @@ static func _style(day: int) -> String:
 
 ## What a casual rider manages on each style, from tools/daily_check.gd: score on 250 m, turns per 100 m, airs.
 const TYPICAL := {
-	"barrel": [2350.0, 3.2, 3.0], "racetrack": [3250.0, 4.9, 8.0], "wall": [3150.0, 5.7, 7.0],
-	"playground": [2850.0, 4.2, 7.0], "cruiser": [2400.0, 9.0, 0.0], "heavy": [2950.0, 3.7, 5.0],
+	"barrel": [2850.0, 3.2, 3.0], "racetrack": [3400.0, 4.9, 8.0], "wall": [3500.0, 5.7, 7.0],
+	"playground": [3150.0, 4.2, 7.0], "cruiser": [2900.0, 9.0, 0.0], "heavy": [2800.0, 3.7, 5.0],
 }
 
 
@@ -126,7 +159,7 @@ static func _goal(kind: String, w: Dictionary, tier: int) -> Dictionary:
 
 
 static func _par(w: Dictionary) -> float:
-	return float(TYPICAL[w["style"]][0]) * pow(float(w["length"]) / 250.0, 0.75) * 1.12
+	return float(TYPICAL[w["style"]][0]) * pow(float(w["length"]) / 250.0, 0.75) * 1.18
 
 
 static func goal_text(g: Dictionary) -> String:

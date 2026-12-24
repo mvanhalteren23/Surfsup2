@@ -82,7 +82,7 @@ def weigh(ps, v, soft):
     return ix, wt
 
 class Body:
-    def __init__(s): s.v, s.n, s.c, s.f, s.b, s.w, s.m, s.o = [], [], [], [], [], [], [], 0
+    def __init__(s): s.v, s.n, s.c, s.f, s.b, s.w, s.m, s.ps, s.off, s.o = [], [], [], [], [], [], [], [], [], 0
     def add(s, ps, color, res=.010, soft=.018, warp=None, mat=0):
         """mat: 0 skin, 1 feathers, 2 hide, 3 cloth, 4 hair, 5 eye / glass, 6 horn, bone, scales. See shaders/body.gdshader."""
         lo = np.min([q.lo for q in ps if not q.cut], 0) - 3 * res; hi = np.max([q.hi for q in ps if not q.cut], 0) + 3 * res
@@ -98,17 +98,41 @@ class Body:
         col = color(v, n) if callable(color) else np.tile(A(color, float), (len(v), 1))
         ix, wt = weigh(ps, v, soft)
         for a, b in ((s.v, v), (s.n, n), (s.c, col), (s.b, ix), (s.w, wt), (s.f, f + s.o), (s.m, np.full(len(v), mat))): a.append(b)
-        s.o += len(v)
+        s.ps.append(ps); s.off.append(A([0., 0., 0.])); s.o += len(v)
+    def shade(s):
+        """How much sky each point can see past the rest of the body: ao wide (limbs, belly), crease fine (folds, muscle)."""
+        V = np.concatenate(s.v); Nn = np.concatenate(s.n); box = [(np.min([q.lo for q in ps if not q.cut], 0) + o, np.max([q.hi for q in ps if not q.cut], 0) + o) for ps, o in zip(s.ps, s.off)]
+        def dist(p, reach):
+            d = np.full(len(p), reach)
+            for ps, o, (lo, hi) in zip(s.ps, s.off, box):
+                m = np.all((p > lo - reach) & (p < hi + reach), 1)
+                if m.any(): d[m] = np.minimum(d[m], field(ps, p[m] - o))
+            return np.maximum(d, 0)
+        # A few directions per point, so light can get in sideways.
+        t = np.cross(Nn, np.where(np.abs(Nn[:, 1:2]) < .9, [[0., 1, 0]], [[1., 0, 0]])); t /= np.linalg.norm(t, axis=1, keepdims=True); u = np.cross(Nn, t); dirs = [Nn] + [.62 * Nn + .78 * (np.cos(a) * t + np.sin(a) * u) for a in np.arange(4) * np.pi / 2 + .4]
+        def occ(hs, k):
+            o = np.zeros(len(V))
+            for w in dirs:
+                f = 1.
+                for h in hs: o += f * np.clip(1 - dist(V + w * h, h * 1.01) / (h * (1 if w is Nn else .62)), 0, 1); f *= .75
+            return np.exp(-k * o / len(dirs))
+        return occ((.035, .075, .14, .24), 1.05), occ((.006, .013, .024), 1.0)
     def save(s, name, meta):
+        ao, cr = s.shade()
+        if "neck" in meta:   # two pieces of skin meet here; that's a join, not a fold
+            p = np.concatenate(s.v); j = step(meta["neck"][0], meta["neck"][0] + .02, p[:, 1]) * step(meta["neck"][1], meta["neck"][1] - .02, p[:, 1]) * (np.abs(p[:, 0]) < .085) * (np.concatenate(s.m) == 0)
+            cr = np.maximum(cr, .97 * j); ao = np.maximum(ao, .62 * j)
+        print("  ao", np.percentile(ao, [2, 25, 50, 90]).round(2), "crease", np.percentile(cr, [2, 25, 50, 90]).round(2))
         v, n, c, b, w, f, m = [np.concatenate(x) for x in (s.v, s.n, s.c, s.b, s.w, s.f, s.m)]
         with open("%s/%s.bin" % (OUT, name), "wb") as fh:
             fh.write(A([len(v), len(f)], np.int32).tobytes())
-            for a, t in ((v, np.float32), (n, np.float32), (np.clip(c, 0, 1), np.float32), (b, np.int32), (w, np.float32), (f, np.int32), (m, np.float32)): fh.write(a.astype(t).tobytes())
+            for a, t in ((v, np.float32), (n, np.float32), (np.clip(c, 0, 1), np.float32), (b, np.int32), (w, np.float32), (f, np.int32), (m, np.float32), (ao, np.float32), (cr, np.float32)): fh.write(a.astype(t).tobytes())
         print(name, len(v), "verts", len(f), "tris")
 
 def hx(h): return A([int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)])
 def mix(a, b, t): t = np.clip(t, 0, 1)[:, None]; return a * (1 - t) + b * t
 def step(a, b, x): t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
+def folds(a): return lambda p: a * (np.sin(p[..., 1] * 95 + np.abs(p[..., 0]) * 70 + 3 * np.sin(p[..., 2] * 34)) * .6 + np.sin(np.abs(p[..., 0]) * 120 - p[..., 1] * 45 + p[..., 2] * 60) * .5) * (.35 + .65 * np.sin(p[..., 2] * 21 + p[..., 1] * 13) ** 2)
 def front(ps, x, y, z0=.3):
     """Where the front surface is at (x, y)."""
     z = np.arange(z0, -.2, -.0005); d = field(ps, np.stack([np.full_like(z, x), np.full_like(z, y), z], -1)); return z[np.argmax(d < 0)]
@@ -138,7 +162,7 @@ def kai():
     t += [C([0, 1.44, -.037], [0, 1.62, -.012], .058, .053, "neck", .035)]
     base = list(t)
     for s in (1, -1):
-        t.append(E([s*.070, 1.372, front(base, s*.07, 1.372) - .010], [.076, .050, .030], k=.022, e=[0, s*.25, s*.16]))
+        t.append(E([s*.070, 1.372, front(base, s*.07, 1.372) - .010], [.080, .047, .023], k=.030, e=[0, s*.25, s*.16]))
     for y, w, hgt in ((1.262, .030, .025), (1.206, .031, .025), (1.150, .030, .026), (1.088, .027, .034)):
         for s in (1, -1): t.append(E([s*.0335, y, front(base, s*.034, y) - .0098], [w, hgt, .0175], k=.0115))
     for i in range(3):
@@ -147,7 +171,10 @@ def kai():
     lines = lambda v: np.maximum(np.exp(-(v[:, 0] / .0075) ** 2) * step(1.05, 1.08, v[:, 1]) * step(1.35, 1.29, v[:, 1]), .9 * np.max([np.exp(-((v[:, 1] - y) / .0065) ** 2) for y in (1.234, 1.178, 1.122)], 0) * step(.068, .056, np.abs(v[:, 0])))
     def col(v, n):
         c = np.tile(skin, (len(v), 1)); fr = step(.2, .6, n[:, 2]) * (np.abs(v[:, 0]) < .16)
-        c = mix(c, tan, .30 * lines(v) * fr); pec = np.exp(-((v[:, 1] - (1.322 + .12 * np.abs(np.abs(v[:, 0]) - .06))) / .010) ** 2) * (np.abs(v[:, 0]) < .125) * fr
+        ax, y, z = np.abs(v[:, 0]), v[:, 1], v[:, 2]
+        c = mix(c, tan, .55 * step(.1, .9, n[:, 1]) * (y > 1.2) + .30 * step(.62, .50, y) * (ax < .2))
+        red = np.maximum.reduce([np.exp(-(((y - .545) / .045) ** 2)) * step(.1, .6, n[:, 2]) * (y < .7), np.exp(-(((ax - .435) / .03) ** 2)) * step(.0, -.6, n[:, 2]) * (y > 1.3), step(.80, .87, ax), step(.05, .02, y) * .8])
+        c = mix(c, hx("a9604a"), .42 * red); c = mix(c, tan, .30 * lines(v) * fr); pec = np.exp(-((v[:, 1] - (1.322 + .12 * np.abs(np.abs(v[:, 0]) - .06))) / .010) ** 2) * (np.abs(v[:, 0]) < .125) * fr
         c = mix(c, tan, .28 * pec); nip = np.exp(-(((np.abs(v[:, 0]) - .082) / .010) ** 2 + ((v[:, 1] - 1.352) / .009) ** 2)); c = mix(c, hx("9a5a44"), .75 * nip * fr)
         return c
     b.add(body, col, .0085)
@@ -156,7 +183,7 @@ def kai():
     def sc(v, n):
         c = np.tile(hx("16576e"), (len(v), 1)); w = .02 * np.sin(v[:, 0] * 26 + 1.5 * v[:, 2] * 10)
         y = v[:, 1] + w; c[(y > .775) & (y < .835)] = hx("ff8a3d"); c[(y > .735) & (y < .757)] = hx("fdf3dc"); c[v[:, 1] > 1.035] = hx("fdf3dc"); return c
-    b.add(S, sc, .008, mat=3)
+    b.add(S, sc, .0068, warp=folds(.0034), mat=3)
     # Head
     k0 = len(b.v)
     h = [E([0, 1.715, -.004], [.077, .098, .096], "head"), E([0, 1.664, .030], [.058, .058, .064], "head", .045), C([-.030, 1.634, .052], [.030, 1.634, .052], .019, .019, "head", .035), E([0, 1.622, .076], [.020, .015, .015], "head", .022), E([0, 1.738, .072], [.050, .012, .016], "head", .025),
@@ -188,10 +215,11 @@ def kai():
     H.append(E([0, 1.672, .118], [.066, .094, .072], "head", .010, cut=True))
     strand = lambda p: .0011 * np.sin(np.arctan2(p[..., 0], -p[..., 2] + .02) * 46 + p[..., 1] * 30 + 2 * np.sin(p[..., 1] * 40))
     b.add(H, lambda v, n: mix(np.tile(gold, (len(v), 1)), blond, np.clip(.30 + .60 * step(1.62, 1.80, v[:, 1]) + .22 * np.sin(np.arctan2(v[:, 0], -v[:, 2] + .02) * 31 + 3 * np.sin(v[:, 1] * 33)), 0, 1)), .0052, warp=strand, mat=4)
+    for i in range(k0, len(b.off)): b.off[i] = A([0, -.032, .008])
     for q in b.v[k0:]: q[:, 1] -= .032; q[:, 2] += .008   # sits down into the shoulders
     b.add([E([0, 1.442, front(body, 0, 1.442) + .004], [.011, .014, .007])], hx("efe3cc"), .003, mat=6) # shell necklace
     b.add([C([s*.012*i, 1.442 + .0016*i*i*.9, front(body, s*.012*i, 1.442 + .0016*i*i*.9) + .001], [s*.012*(i+1), 1.442 + .0016*(i+1)**2*.9, front(body, s*.012*(i+1), 1.442 + .0016*(i+1)**2*.9) + .001], .0032, .0032, "torso", .002) for i in range(5) for s in (1, -1)], hx("5a3a26"), .0028, mat=3)
-    b.save("kai", {})
+    b.save("kai", {"neck": (1.455, 1.585)})
 
 # ------------------------------------------------------------------ Dot: a speckled hen in swim goggles
 def dot():
@@ -212,7 +240,7 @@ def dot():
     def vest(v, n):
         c = np.tile(hx("c9483e"), (len(v), 1)); y = v[:, 1]; ax = np.abs(v[:, 0])
         c[(y > 1.17) & (y < 1.235) & (ax < .21)] = hx("e6d6ac"); c[(y > 1.187) & (y < 1.218) & (ax < .21)] = hx("3d2f63"); c[ax > .245] = hx("3d2f63"); c[y < 1.066] = hx("3d2f63"); return c
-    b.add(V, vest, .009, .022, mat=3)
+    b.add(V, vest, .008, .022, warp=folds(.0022), mat=3)
     # Fan of tail feathers
     for i, a in enumerate((-.62, -.31, 0, .31, .62)):
         L = .21 - .05 * abs(a); d = A([np.sin(a) * .75, .78, -.62]); d /= np.linalg.norm(d); o = A([np.sin(a) * .05, 1.07, -.19])
@@ -268,7 +296,7 @@ def chomp():
     def sc(v, n):
         c = np.tile(hx("c98524"), (len(v), 1)); u = np.stack([np.arctan2(v[:, 0] - .09 * np.sign(v[:, 0]) * (v[:, 1] < .92), v[:, 2]) * 2.3, v[:, 1] * 21], -1); cell = np.floor(u); q = u - cell - .5; q[:, 0] += .22 * np.sin(cell[:, 1] * 3)
         c[(q ** 2).sum(1) < .070] = hx("e9dcc0"); c[v[:, 1] > 1.035] = hx("98301f"); c[v[:, 1] < .695] = hx("98301f"); return c
-    b.add(S, sc, .0075, mat=3)
+    b.add(S, sc, .0070, warp=folds(.0034), mat=3)
     # Head: long square snout, eye bumps on top, a grin full of teeth
     up = [E([0, 1.700, -.005], [.100, .076, .105], "head"), C([0, 1.690, .08], [0, 1.668, .300], .066, .048, "head", .05), E([0, 1.676, .315], [.060, .036, .040], "head", .03), C([0, 1.60, .0], [0, 1.67, .0], .080, .085, "neck", .04)] + mir(lambda s, n: E([s*.028, 1.708, .322], [.017, .016, .018], "head", .012), lambda s, n: E([s*.052, 1.762, .040], [.036, .036, .038], "head", .018), lambda s, n: C([s*.040, 1.690, .10], [s*.040, 1.668, .30], .036, .028, "head", .02))
     up += [E([0, 1.590, .24], [.20, .056, .185], "head", .006, cut=True)]

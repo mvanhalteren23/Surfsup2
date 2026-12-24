@@ -40,6 +40,8 @@ var weight := 0.0
 ## Which rail you stand on: + = into the wave, - = out toward the beach. Leaning with a turn makes it
 ## tighter, faster and steadier. Leaning against it tips you off.
 var lean := 0.0
+## Right thumb left/right, for the balance bar.
+var tip_in := 0.0
 var paddling := false
 
 # --- state ---
@@ -82,6 +84,14 @@ var balance := 1.0
 var lean_want := 0.0
 var lean_match := 0.0
 
+## The balance bar. In the tube, and once you're perched on the peak, you teeter: -1 and 1 are off, 0 is
+## solid. It starts gentle and gets harder the longer you stay (tip_t seconds so far).
+var tip := 0.0
+var tip_on := false
+var tip_t := 0.0
+## 0..1, how hard a storm gust is shoving right now.
+var gust := 0.0
+
 # --- ride log ---
 var ride_time := 0.0
 var top_speed := 0.0
@@ -109,6 +119,10 @@ var _dive_t := 0.0
 var _still_ref := Vector4.ZERO
 var _still_t := 0.0
 var _spin_armed := false
+var _tip_v := 0.0
+var _tip_seed := 0.0
+var _peak_t := 0.0
+var _peak_run := 0.0
 
 
 func _init(w: Wave) -> void:
@@ -218,6 +232,14 @@ func _reset_log() -> void:
 	lean_want = 0.0
 	lean_match = 0.0
 	_still_t = 0.0
+	tip = 0.0
+	tip_on = false
+	tip_t = 0.0
+	tip_in = 0.0
+	gust = 0.0
+	_tip_v = 0.0
+	_peak_t = 0.0
+	_peak_run = 0.0
 	turns = 0
 	distance = 0.0
 	foam_meter = 0.0
@@ -442,6 +464,8 @@ func _substep(dt: float) -> void:
 			acc.z += 3.0 * assist * stick.y * smoothstep(4.0, 0.0, vel.z) * (1.0 - 0.6 * foam)
 		acc += fwd * 1.6 * maxf(weight, 0.0) * smoothstep(0.05, 0.3, height_frac())
 
+	if not prone and gust > 0.0:
+		acc.x += gust * 2.4 * (1.0 if wave.wind >= 0.0 else -1.0)
 	acc += _crest_save(w.normalized())
 	_steer(dt, w, spd, vf, prone)
 	vel += acc * dt
@@ -625,6 +649,10 @@ func _after_step(dt: float) -> void:
 			events.append(["tube", _tube_run])
 		_tube_run = 0.0
 
+	_update_tip(dt, h)
+	if mode == Mode.WIPEOUT:
+		return
+
 	var want_crouch := clampf(0.22 + 0.25 * maxf(0.0, load_g - 1.0) + 0.25 * absf(bank) + 0.55 * maxf(-weight, 0.0) + 0.2 * maxf(weight, 0.0), 0.0, 0.95)
 	if in_tube or (tau > 0.0 and pos.x < h * 1.6):
 		want_crouch = 1.0
@@ -670,7 +698,16 @@ func _after_step(dt: float) -> void:
 ## Surfing is constant correction. Let go of both sticks, or freeze them in one place, and you start to
 ## wobble and then fall. Any real movement of the stick steadies you again.
 func _update_balance(dt: float) -> void:
+	var g := wave.gust_now()
+	if g > 0.45 and gust <= 0.45 and mode == Mode.RIDE:
+		events.append(["gust", g])
+	gust = g
 	if mode != Mode.RIDE or popup_t < 1.0:
+		return
+	if tip_on:
+		# The bar is in charge up here.
+		balance = minf(1.0, balance + 0.3 * dt)
+		_still_t = 0.0
 		return
 	var now := Vector4(stick.x, stick.y, lean, weight)
 	if now.distance_to(_still_ref) > 0.35:
@@ -683,7 +720,7 @@ func _update_balance(dt: float) -> void:
 		# A hard turn pulls you off your feet unless your weight goes with it.
 		var hard := absf(lean_want) * smoothstep(0.6, 2.0, absf(side_g))
 		var ease := lerpf(1.35, 0.75, assist)
-		var d := 0.45 + 1.3 * maxf(lean_match, 0.0) - ease * (2.6 * hard * (1.0 - clampf(lean_match * 1.6, 0.0, 1.0)) + 1.5 * maxf(-lean_match, 0.0))
+		var d := 0.45 + 1.3 * maxf(lean_match, 0.0) - ease * (2.6 * hard * (1.0 - clampf(lean_match * 1.6, 0.0, 1.0)) + 1.5 * maxf(-lean_match, 0.0) + 1.1 * gust * (1.0 - maxf(lean_match, 0.0)))
 		if d < 0.0 and absf(lean) < 0.15:
 			# Not using your weight makes you wobbly and slow to turn. It doesn't throw you off by itself.
 			d = d * smoothstep(0.35, 0.55, balance)
@@ -695,6 +732,38 @@ func _update_balance(dt: float) -> void:
 	if balance <= 0.0:
 		balance = 0.0
 		wipe("LOST YOUR BALANCE")
+
+
+## Teetering in the tube or on the peak: an upside-down pendulum that the right thumb has to keep upright.
+## The water shoves it about, and both the shoves and the fall speed grow with time.
+func _update_tip(dt: float, h: float) -> void:
+	var hf := height_frac()
+	var up_top := mode == Mode.RIDE and popup_t >= 1.0 and hf > 0.80 and pos.x > -0.9 * h
+	_peak_t = _peak_t + dt if up_top else maxf(0.0, _peak_t - 3.0 * dt)
+	var on := mode == Mode.RIDE and (in_tube or _peak_t > 0.35 or (tip_on and hf > 0.74 and _peak_t > 0.0))
+	if not on:
+		if _peak_run > 1.0:
+			events.append(["peak", _peak_run])
+		_peak_run = 0.0
+		tip_on = false
+		tip = move_toward(tip, 0.0, 2.5 * dt)
+		_tip_v = 0.0
+		# Ducking out for a moment doesn't start you fresh.
+		tip_t = maxf(0.0, tip_t - 1.5 * dt)
+		return
+	if not tip_on:
+		tip_on = true
+		_tip_seed = fmod(absf(pos.z) * 0.73, TAU)
+	tip_t += dt
+	if not in_tube:
+		_peak_run += dt
+	var hard := minf(4.5, 0.85 + 0.40 * tip_t + 0.025 * tip_t * tip_t) * lerpf(1.6, 0.85, assist)
+	var shove := sin(tip_t * 2.1 + _tip_seed) + 0.6 * sin(tip_t * 3.7 + _tip_seed * 1.7)
+	_tip_v += (tip * 1.7 * hard + shove * 1.05 * hard + gust * 1.6 * signf(shove) + tip_in * 7.5 - _tip_v * 2.4) * dt
+	tip += _tip_v * dt
+	if absf(tip) >= 1.0:
+		tip = signf(tip)
+		wipe("LOST IT IN THE TUBE" if in_tube else "FELL OFF THE PEAK")
 
 
 ## The spring in the legs. Loads faster with the rail buried, releases when the thumb lets go.

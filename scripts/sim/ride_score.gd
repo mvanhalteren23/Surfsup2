@@ -6,6 +6,8 @@ extends RefCounted
 var points := 0.0
 var parts := {"ride": 0.0, "turns": 0.0, "tubes": 0.0, "airs": 0.0, "bonus": 0.0}
 var finished := false
+## Rough weather pays more.
+var mult := 1.0
 var _dist := 0.0
 var _seen := {}
 
@@ -17,6 +19,7 @@ func _fresh(kind: String) -> float:
 
 
 func _add(part: String, p: float) -> int:
+	p *= mult
 	parts[part] += p
 	points += p
 	return roundi(p)
@@ -34,6 +37,8 @@ func feed(e: Array) -> int:
 		"air":
 			var spins := int(round(e[2] / 180.0))
 			return _add("airs", (70.0 + 90.0 * minf(e[1], 2.0) + 150.0 * spins) * (1.0 if e[3] else 0.4) * _fresh("air%d" % spins))
+		"peak":
+			return _add("airs", (30.0 + 50.0 * minf(e[1], 6.0)) * _fresh("peak"))
 		"finish":
 			if e[1] in ["kicked_out", "channel"]:
 				finished = true

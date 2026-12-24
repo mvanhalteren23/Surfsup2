@@ -7,6 +7,7 @@ extends RefCounted
 ##                             out toward the beach.
 ## Push both the same way and they add up: lean into the climb and it turns harder and holds; back foot
 ## while you drop, front foot as you climb, and you pump. Lean against the turn and you lose your balance.
+## In the tube and on the peak a balance bar shows: right thumb left and right keeps it in the middle.
 ## Both: x right, y up, length 0..1.
 
 
@@ -14,6 +15,10 @@ static func apply(sim: BoardSim, joy: Vector2, body := Vector2.ZERO) -> void:
 	var m := joy.length()
 	var used := clampf(body.length() * 1.4, 0.0, 1.0)
 	sim.lean = body.y
+	sim.tip_in = body.x
+	if sim.tip_on:
+		# Left and right go into staying upright, not up and down the board.
+		body.x *= 0.3
 	if m < 0.08:
 		sim.stick = Vector2.ZERO
 		sim.weight = -body.x

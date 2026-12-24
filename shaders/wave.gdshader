@@ -6,6 +6,9 @@ render_mode cull_disabled, specular_schlick_ggx;
 // Baked by tools/make_textures.py. water: slopes + height. foam: lace, lumps, slopes of the lumps.
 uniform sampler2D water_t : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D foam_t : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform float u_rain = 0.0;
+// Whitecaps torn off by a gale.
+uniform float u_gale = 0.0;
 uniform vec3 u_sun_dir = vec3(-0.6, 0.4, 0.7);
 uniform vec3 u_sun = vec3(1.0);
 uniform vec3 u_amb = vec3(0.5);
@@ -77,6 +80,16 @@ void fragment() {
 	vec2 s = sl(w1.rg) * 0.17 + sl(w2.gr) * 0.12 + sl(w3.rg) * 0.13 * near;
 	s *= mix(1.0, 0.62, face) * (1.0 + 1.1 * max(u_wind, 0.0)) * mix(1.0, 0.45, far);
 
+	if (u_rain > 0.01 && dist < 60.0) {
+		// Drops: rings that jump to a new spot several times a second, and a rough, dull skin.
+		float beat = floor(u_time * 9.0);
+		vec2 cell = q * 3.2 + vec2(beat * 0.37, beat * 0.71);
+		vec2 c = fract(cell) - 0.5;
+		float pick = fract(sin(dot(floor(cell), vec2(41.3, 289.1)) + beat) * 43758.5);
+		float ring = sin((length(c) - fract(u_time * 9.0) * 0.45) * 42.0) * smoothstep(0.45, 0.1, length(c)) * step(0.55, pick);
+		s += normalize(c + 1e-4) * ring * 0.55 * u_rain * exp(-dist * 0.06);
+	}
+
 	// --- Where the foam is (0..1), before breaking it into lace.
 	float cov = 0.0;
 	float wob = w1.b - 0.5;
@@ -87,6 +100,7 @@ void fragment() {
 		// Old foam drawn up the face, and patches on the flat from the waves before.
 		cov = 0.17 * face * smoothstep(0.02, 0.35, hy) * smoothstep(1.02, 0.75, hy);
 		cov += 0.30 * smoothstep(0.5 * v_h, 3.0 * v_h, v_p.x) * smoothstep(-6.0, 1.0, v_tau) * smoothstep(-0.1, 0.35, wob);
+		cov = max(cov, u_gale * 0.62 * smoothstep(0.02, 0.34, wob + (w2.b - 0.5) * 0.35) * (1.0 - 0.6 * face));
 		cov = max(cov, smoothstep(-1.1, 0.2, v_tau) * smoothstep(0.90, 1.0, hy) * in_wave * (0.75 + wob));
 		float broke = smoothstep(2.0, 3.2, v_tau);
 		float reach = smoothstep(4.8 * v_h, 1.9 * v_h, v_p.x + wob * 9.0);

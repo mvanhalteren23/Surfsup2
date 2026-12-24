@@ -198,7 +198,7 @@ func _place_summary(half: int) -> void:
 func show_daily_summary(title: String, w: Dictionary, score: RideScore, rec: Dictionary, fresh: Array, new_best: bool, run: int) -> void:
 	var t := "[font_size=30][b]%s[/b][/font_size]\n[font_size=46][color=#ffdb73][b]%d[/b][/color][/font_size][font_size=22]  points%s[/font_size]\n" % [title, score.total(), "   NEW BEST" if new_best else "   best %d" % rec["best"]]
 	var bits := []
-	for k in [["Ride", "ride"], ["Turns", "turns"], ["Tubes", "tubes"], ["Airs", "airs"], ["Made it", "bonus"]]:
+	for k in [["Ride", "ride"], ["Turns", "turns"], ["Tubes", "tubes"], ["Airs and peaks", "airs"], ["Made it", "bonus"]]:
 		if score.parts[k[1]] >= 1.0:
 			bits.append("%s %d" % [k[0], roundi(score.parts[k[1]])])
 	t += "[font_size=20][color=#9fd8d8]%s[/color][/font_size]\n" % "  ".join(bits)
@@ -224,15 +224,20 @@ func set_daily(w: Dictionary, rec: Dictionary, run: int) -> void:
 	_daily_wave = w
 	var mask := int(rec.get("goals", 0))
 	var n := Daily.stars(mask)
-	_daily_btn.text = "DAILY WAVE  " + "★".repeat(n) + "☆".repeat(3 - n)
+	_daily_btn.text = ("STORM  " if w.get("weather") == "storm" else "DAILY WAVE  ") + "★".repeat(n) + "☆".repeat(3 - n)
 	var d := Time.get_date_dict_from_unix_time(int(w["day"]) * 86400)
 	var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 	var tide: String = "Low tide" if w["tide"] < 0.4 else ("Mid tide" if w["tide"] < 0.6 else "High tide")
 	var wind: String = "strong offshore" if w["wind"] < -0.55 else ("light offshore" if w["wind"] < -0.12 else ("glassy" if w["wind"] < 0.15 else "onshore"))
+	if w.get("weather") == "storm":
+		wind = "gale " + ("offshore" if w["wind"] < 0.0 else "onshore")
 	var hr := int(w["hour"])
 	var t := "[font_size=22][color=#9fd8d8]Daily wave #%d   %s %d[/color][/font_size]\n" % [w["number"], months[d.month - 1], d.day]
 	t += "[font_size=44][b]%s[/b][/font_size]\n[font_size=24]%s.[/font_size]\n" % [w["name"], w["blurb"]]
 	t += "[font_size=22][color=#9fd8d8]%d ft faces, %d m long. %s, %s, %d %s[/color][/font_size]" % [roundi(float(w["height"]) * 3.28), w["length"], tide, wind, hr if hr <= 12 else hr - 12, "am" if hr < 12 else "pm"]
+	var wx: Array = Daily.WEATHER[w.get("weather", "clear")]
+	if wx[1] != "":
+		t += "\n[font_size=24][color=#ffb35c][b]%s.[/b] %s[/color][/font_size]" % [wx[1], wx[2]]
 	_daily_text.text = t
 	var g := _goal_lines(w, mask, [], 27)
 	g += "[font_size=22][color=#9fd8d8]%s   %d day streak[/color][/font_size]" % ["Best today: %d points" % rec["best"] if rec.has("best") else "Not surfed yet today", run]

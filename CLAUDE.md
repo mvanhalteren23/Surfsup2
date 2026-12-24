@@ -23,3 +23,7 @@
 - **Wake**: `rider_view._lay_wake` only keeps where the board has been (along the wave, up the wave); `wake.gdshader` lays it on the surface. Wave geometry for every shader lives in `shaders/wave_shape.gdshaderinc`; give new materials to `WaveView.followers`.
 - **Daily wave**: `Daily.make(day)` builds everything from the date with no other input. Changing the generator, or the number or order of random calls, changes everyone's wave for that day, so only do it on purpose. After any change to it, to scoring or to physics, run `tools/daily_check.gd -- 90 v`: every wave must be catchable, no day without a reachable goal, tube goals makeable.
 - One frame-rate guard only (`SmoothGuard`).
+- **Balance bar** (`tip` in `board_sim.gd`): shows in the tube and after a moment perched on the peak, held with right thumb left/right, and gets harder with `tip_t`. Matt asked for this. Nobody may be able to hold it forever; check with `tools/tip_check.gd`. While it is on, it replaces the ordinary `balance` drain.
+- Jumps and tubes play `SLOW_MO` (1.5) times slower. That is only how fast ticks are fed in `game.gd`; the sim itself never knows.
+- **Weather** comes from its own dice in `Daily.weather`, so it never changes the wave of the day by accident. 20% storms is Matt's number. Lightning flashes change exposure, not the sky, because a sky change relights everything and drops frames.
+- Body shading is baked: `Body.shade()` stores wide shadowing in COLOR.a and fine creases in CUSTOM0.w. The surfer's own light is a shadowed SpotLight on layer 2.

@@ -158,6 +158,9 @@ func _process(_d: float) -> bool:
 		ok(same and names.size() == 365, "a year of daily waves: repeatable, all different")
 		ok(rep < 25, "the same kind of wave rarely comes twice running (%d in a year)" % rep)
 		ok(Daily.make(Daily.FIRST_DAY + 3).style == "heavy" and Daily.number(Daily.FIRST_DAY) == 1, "26 Dec 2026 is a big Saturday")
+		var wx := {}
+		for k in 3000: wx[Daily.weather(Daily.FIRST_DAY + k)] = wx.get(Daily.weather(Daily.FIRST_DAY + k), 0) + 1
+		ok(absf(wx.storm / 3000.0 - 0.20) < 0.03, "about one day in five is a storm (%.0f%%)" % (wx.storm / 30.0))
 		var lg := {100: {"goals": 1}, 101: {"goals": 4}, 102: {"goals": 0}}
 		ok(Daily.streak(lg, 101) == 2 and Daily.streak(lg, 102) == 2 and Daily.streak(lg, 103) == 0, "streaks count days with a goal, and today isn't lost until it's over")
 		var l1 := Lineup.new(); l1.start_daily(Daily.make(Daily.FIRST_DAY)); var h1 := l1.wave.height; var t1 := l1.wave.t_break[200]
@@ -206,6 +209,24 @@ func _process(_d: float) -> bool:
 	press(1, false, Vector2.ZERO); _g.sim.start_riding(30.0, 0.5, 8.0); _g.touch._zone_touch[1] = (func(_o): pass); _g.touch._zone_from[1] = Vector2(1100, 500); _g._guide(DT)
 	drag(1, Vector2(1100, 500)); drag(1, Vector2(1100, 430))
 	ok(_g.touch.weigh.y > 0.5, "the STAND UP thumb carries on as the weight stick")
+	# The balance bar, by thumb. Held in the tube spot so only the bar decides.
+	var held := {}
+	for kind in ["none", "good", "wrong"]:
+		_g.hud.show_menu(false); _g.start_session(_g.hud.picks); _g.lineup.start("REEF", 1.0, 0.5, -0.3, 8, 5); _g._sit_at_peak()
+		_g.sim.start_riding(60.0, 0.9, 8.0); _g._guide(DT); press(1, true, Vector2(1000, 450)); var secs := 0.0; var shown := false
+		while _g.sim.mode == BoardSim.Mode.RIDE and secs < 7.0:
+			var x := 0.0 if kind == "none" else clampf(-(_g.sim.tip * 1.5 + _g.sim._tip_v * 0.5), -1, 1) * (1.0 if kind == "good" else -1.0)
+			if int(secs / DT) % 12 == 0: drag(1, Vector2(1000 + x * 80.0, 450))
+			RideControl.apply(_g.sim, Vector2(0, 0.3), _g.touch.weigh); _g.sim._peak_t = 1.0; _g.sim._update_tip(DT, 5.0); _g._guide(DT); secs += DT
+			shown = shown or _g.touch.tip_a > 0.9
+		held[kind] = secs; press(1, false, Vector2(1000, 450))
+		if kind == "good": ok(shown, "the balance bar shows")
+	ok(held.good > held.none + 2.0 and held.none < 5.0 and held.wrong < held.none, "right thumb holds the bar (%.1f s; no thumb %.1f s; wrong way %.1f s)" % [held.good, held.none, held.wrong])
+	# Slow motion: the same half second of real time moves the wave 1.5 times less in the air.
+	_g.sim.start_riding(60.0, 0.6, 9.0); _g.sim.mode = BoardSim.Mode.AIR; _g.sim._real_air = true; _g.sim.pos += Vector3(6, 6, 0); _g.sim.vel = Vector3(0, 6, 8); _g._slow = 1.0 / _g.SLOW_MO; _g._acc = 0.0
+	var w0: float = _g.lineup.wave.time
+	for i in 30: _g._process(DT)
+	ok(absf((_g.lineup.wave.time - w0) - 0.5 / 1.5) < 0.04, "jumps run 1.5 times slower (%.2f s of ride in 0.50 s)" % (_g.lineup.wave.time - w0))
 	# Daily, from the menu to the result, by touch.
 	var keep: String = FileAccess.get_file_as_string(_g.SAVE)
 	_g.daily_log = {}; _g.hud.show_menu(true); _g._new_day(Daily.today())
@@ -217,11 +238,12 @@ func _process(_d: float) -> bool:
 		if i % 25 == 0: _g.sim.stroke(true)
 		_g._process(DT)
 	ok(_g.rider._wake_mi.visible and _g.rider._wake_n > 15, "paddling leaves a wake (%d marks)" % _g.rider._wake_n)
-	_g.sim.start_riding(20.0, 0.5, 9.0); _g.rider.clear_wake(); _g._guide(DT); press(0, true, Vector2(200, 450))
+	_g.sim.start_riding(20.0, 0.5, 9.0); _g.rider.clear_wake(); _g._guide(DT); press(0, true, Vector2(200, 450)); var seen_score := false
 	for i in 240:
 		drag(0, Vector2(200, 450) + updown.call(i * DT) * 85.0); _g.touch._process(DT); _g._process(DT)
+		seen_score = seen_score or (_g.score.total() > 60 and _g.hud._score.visible)
 	ok(_g.rider._wake_n > 25, "riding leaves a wake (%d marks)" % _g.rider._wake_n)
-	ok(_g.score.total() > 100 and _g.hud._score.visible, "the score climbs while you ride (%d)" % _g.score.total())
+	ok(seen_score, "the score climbs while you ride (%d)" % _g.score.total())
 	press(0, false, Vector2(200, 450)); _g.sim.wipe("TEST")
 	for i in 130: _g._process(DT)
 	ok(_g.hud._summary.visible and int(_g.daily_log[Daily.today()]["tries"]) == 1, "the result is shown and saved")

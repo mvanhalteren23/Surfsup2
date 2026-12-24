@@ -62,3 +62,13 @@ s = 0.09; save("tick", norm(np.sin(2 * np.pi * 1250 * t(s)) * env(s, 0.002, 0.02
 # The horn you hear when a set shows on the horizon: a soft two-note marimba.
 s = 1.1; u = t(s); n = lambda f, d: np.where(u > d, np.sin(2 * np.pi * f * (u - d)) * np.exp(-(u - d) * 6) + 0.3 * np.sin(2 * np.pi * f * 4 * (u - d)) * np.exp(-(u - d) * 18), 0)
 save("set", norm(n(523.25, 0) + n(783.99, 0.14), 0.4))
+# Weather.
+L = 9; save("rain", norm(loop(hp(noise(L), 2200) * 0.42 + bp(noise(L), 700, 2200) * 0.22 + drops(L, 2600, 1800, 6500) * 0.30), 0.55))
+L = 12; x = t(L); g = 0.55 + 0.45 * np.sin(2 * np.pi * x / 4.0) * np.sin(2 * np.pi * x / 6.0 + 1)
+save("gale", norm(loop(bp(noise(L), 180, 620, 3) * (0.6 + g) + bp(noise(L), 620, 980, 4) * g ** 2 * 1.3 + lp(pink(L), 140) * 0.8), 0.7))
+s = 1.8; save("gust", norm(bp(noise(s), 260, 1900) * env(s, 0.45, 0.45) + bp(noise(s), 700, 1000, 4) * env(s, 0.55, 0.3) * 0.8, 0.7))
+for i in range(2):
+    s = 5.0; u = t(s); r = lp(pink(s), 110 + 40 * i) * 3.0 * env(s, 0.03, 1.5 + 0.4 * i)
+    roll = sum(lp(noise(s), 160) * 2.2 * np.where(u > d, np.exp(-np.clip(u - d, 0, 9) * 2.6), 0) for d in (0.35 + 0.2 * i, 1.0, 1.75 + 0.3 * i))
+    crack = bp(noise(s), 500, 5000) * env(s, 0.004, 0.10) * (1.1 if i else 0.4)
+    save(f"thunder{i}", norm(np.tanh((r + roll + crack) * 1.3), 0.9))

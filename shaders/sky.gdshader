@@ -9,6 +9,9 @@ uniform vec3 cloud_lit : source_color = vec3(1.0, 0.92, 0.84);
 uniform vec3 cloud_dark : source_color = vec3(0.55, 0.58, 0.68);
 uniform vec3 ground : source_color = vec3(0.02, 0.10, 0.14);
 uniform float sun_low = 0.0;
+// 0 = the clouds as baked, 1 = a solid lid of dark, torn cloud.
+uniform float overcast = 0.0;
+uniform sampler2D billow : filter_linear_mipmap, repeat_enable;
 uniform sampler2D clouds : filter_linear, repeat_enable;
 
 void sky() {
@@ -37,6 +40,18 @@ void sky() {
 		col = mix(col, cc, solid);
 		disc *= (1.0 - solid) * (1.0 - wisp * 0.6);
 		col += disc;
+		if (overcast > 0.0) {
+			// A flat ceiling seen from below: billows get smaller and closer together toward the horizon.
+			vec2 c0 = d.xz / (d.y + 0.10);
+			float l1 = textureLod(billow, c0 * 0.055, 4.5).g;
+			float l2 = textureLod(billow, c0 * 0.15 + 0.3 + l1 * 0.05, 3.5).g;
+			float l3 = textureLod(billow, c0 * 0.42 + 0.7 + l2 * 0.06, 2.5).g;
+			float lump = l1 * 0.62 + l2 * 0.30 + l3 * 0.14;
+			vec3 lid = mix(cloud_dark * 0.30, cloud_lit * 0.92, smoothstep(0.24, 0.86, lump));
+			lid = mix(lid, hz, exp(-up * 7.0) * 0.9);
+			lid += sun_col * pow(s, 14.0) * 0.12;
+			col = mix(col, lid, overcast);
+		}
 	} else {
 		// Only reflections ever look down here.
 		col = mix(hz * 0.8, ground, smoothstep(0.0, -0.10, d.y));

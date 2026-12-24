@@ -86,6 +86,7 @@ func _use(w: Dictionary) -> void:
 	wave.shift = w["shift"]
 	wave.load_break(break_id, w["size"], tide, wind)
 	wave.time = time - float(w["t"])
+	wave.gusts = float(daily.get("gusts", 0.0))
 
 
 func current() -> Dictionary:

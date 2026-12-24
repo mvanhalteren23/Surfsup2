@@ -19,7 +19,9 @@ var _tail_dir: Array[Vector3] = [Vector3.BACK, Vector3.BACK, Vector3.BACK, Vecto
 var _tail_id: Array[int] = []
 var _dt := 0.016
 var _lean := 0.0
+var _tip := 0.0
 var _board: MeshInstance3D
+var _key := SpotLight3D.new()
 var _sk: Skeleton3D
 var _id := {}
 var _gr := {}
@@ -266,6 +268,7 @@ func _watch(sim: BoardSim, dt: float) -> void:
 		_was_prone = false
 	_last_mode = sim.mode
 	_lean = lerpf(_lean, sim.lean if sim.mode == BoardSim.Mode.RIDE else 0.0, 1.0 - exp(-12.0 * dt))
+	_tip = lerpf(_tip, sim.tip if sim.tip_on else 0.0, 1.0 - exp(-14.0 * dt))
 	# Positive = turning right, up the face. Shoulders and eyes go first, the board follows.
 	_lead = lerpf(_lead, clampf(-sim.yaw_rate * 0.36, -1.0, 1.0), 1.0 - exp(-11.0 * dt))
 
@@ -282,7 +285,9 @@ func _stand_pose(sim: BoardSim, stand_tall := -1.0) -> Array:
 	var hip := Vector3(0.12 * c + 0.10 * l, lerpf(0.95, 0.47, c) + 0.10 * _ext, 0.05 - w * 0.19) + sway * 0.6
 	# Your right thumb: hips and shoulders go out over that rail.
 	hip.x += 0.13 * _lean
-	var up := Vector3(-0.32 * c - 0.05 + 0.20 * l + 0.24 * _lean, 1.0, -0.10 - 0.95 * tuck + 0.16 * maxf(-w, 0.0)).normalized()
+	# Teetering: the whole body goes the way the marker does, arms out the other way.
+	hip.z += 0.10 * _tip
+	var up := Vector3(-0.32 * c - 0.05 + 0.20 * l + 0.24 * _lean, 1.0, 0.42 * _tip - 0.10 - 0.95 * tuck + 0.16 * maxf(-w, 0.0)).normalized()
 	var face := Vector3(-1, 0.05 - 0.15 * c, -0.35 - 0.25 * tuck).rotated(Vector3.UP, -0.75 * l).normalized()
 	var ch := hip + up * 0.45
 	var hf := ch + Vector3(-0.26, -0.12 - 0.12 * c, -0.44)
@@ -347,6 +352,12 @@ func _stand_pose(sim: BoardSim, stand_tall := -1.0) -> Array:
 		up = up.lerp(Vector3(-0.6, 0.8, -0.2).normalized(), k2)
 		hb = hb.lerp(hip + Vector3(-0.05, 0.72, 0.06), k2)
 	var rough := clampf(maxf(sim.foam_meter * 1.4, 1.15 - sim.balance * 1.3), 0.0, 1.0)
+	var teeter := absf(_tip)
+	if teeter > 0.05 and not sim.in_tube:
+		hf = hf.lerp(ch + Vector3(-0.24, 0.10 + 0.30 * sin(_t * 8.0), -0.56), teeter)
+		hb = hb.lerp(ch + Vector3(0.12, 0.12 + 0.30 * sin(_t * 8.0 + 2.2), 0.60), teeter)
+	elif teeter > 0.05:
+		hf += Vector3(0.0, 0.22 * teeter * sin(_t * 9.0), 0.0)
 	if rough > 0.02:
 		hip += Vector3(sin(_t * 17.0), sin(_t * 23.0), 0) * 0.05 * rough
 		hf += Vector3(sin(_t * 13.0), cos(_t * 19.0), sin(_t * 11.0)) * 0.17 * rough
@@ -852,18 +863,26 @@ static func _dot() -> GradientTexture2D:
 
 ## Soft light from the beach side, on the surfer only, so he never goes grey against a low sun.
 func _fill_light() -> void:
-	# An omni, because a second directional light upsets the sun on the mobile renderer.
-	var l := OmniLight3D.new()
-	l.position = Vector3(-2.6, 2.2, -1.6)
-	l.omni_range = 7.0
-	l.omni_attenuation = 0.4
-	l.light_color = Color(1.0, 0.95, 0.89)
-	l.light_energy = 1.15
-	l.light_specular = 0.15
-	l.light_cull_mask = 2
-	add_child(l)
-	for m: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
-		m.layers = 3
+	# The sun is behind the wave, so the side you see needs a light of its own: sky and foam bouncing back
+	# off the beach side, high and in front, so arms, brows and bellies throw real shadows. A spot, because a
+	# second directional light upsets the sun on the mobile renderer.
+	_key.spot_range = 9.0
+	_key.spot_angle = 24.0
+	_key.spot_attenuation = 0.0
+	_key.spot_angle_attenuation = 0.4
+	_key.light_color = Color(1.0, 0.95, 0.88)
+	_key.light_energy = 1.7
+	_key.light_specular = 0.7
+	_key.light_cull_mask = 2
+	_key.shadow_enabled = true
+	_key.shadow_bias = 0.02
+	_key.shadow_normal_bias = 0.8
+	_key.shadow_blur = 1.6
+	add_child(_key)
+	_key.look_at_from_position(Vector3(-3.6, 4.3, -2.6), Vector3(0, 0.85, 0))
+	for mi in find_children("*", "MeshInstance3D", true, false):
+		if mi != _wake_mi:
+			mi.layers = 3
 
 
 func _mat(c: Color, rough: float) -> StandardMaterial3D:

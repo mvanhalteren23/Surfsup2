@@ -48,6 +48,11 @@ func set_colors(deep: Color, mid: Color, glow: Color) -> void:
 	_mat.set_shader_parameter("glow", glow)
 
 
+func set_rain(r: float, gale: float) -> void:
+	_mat.set_shader_parameter("u_gale", gale)
+	_mat.set_shader_parameter("u_rain", r)
+
+
 ## Direction to the sun, its colour x strength, and the light from the whole sky.
 func set_light(dir: Vector3, sun: Color, amb: Color) -> void:
 	_mat.set_shader_parameter("u_sun_dir", dir)

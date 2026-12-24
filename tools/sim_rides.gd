@@ -19,7 +19,7 @@ func ride_all(both: bool) -> void:
 			var b := BoardSim.new(w); b.sit(sp.y + rng.randf_range(-6, 12), sp.x + rng.randf_range(-6, 6) - l.crest_x())
 			var tapt := 0.0
 			var style := rng.randf(); var tries := {}
-			var goal := Vector2.ZERO; var joy := Vector2.ZERO; var body := Vector2.ZERO; var bgoal := Vector2.ZERO; var think := 0.0; var phase := 1.0
+			var goal := Vector2.ZERO; var joy := Vector2.ZERO; var tipping := 0.0; var body := Vector2.ZERO; var bgoal := Vector2.ZERO; var think := 0.0; var phase := 1.0
 			for i in 60 * 60:
 				l.advance(DT); think -= DT
 				if b.mode == BoardSim.Mode.WAIT:
@@ -28,6 +28,7 @@ func ride_all(both: bool) -> void:
 				if b.mode == BoardSim.Mode.PRONE and i * DT > tapt: b.stroke(true); tapt = i * DT + rng.randf_range(0.3, 0.55)
 				if think <= 0.0:
 					think = rng.randf_range(0.18, 0.32)
+					tipping = clampf(-(b.tip * 1.5 + b._tip_v * 0.5) + rng.randf_range(-0.2, 0.2), -1.0, 1.0)
 					if b.mode == BoardSim.Mode.PRONE:
 						if b.is_wave_carrying(): b.try_popup()
 					else:
@@ -45,7 +46,7 @@ func ride_all(both: bool) -> void:
 						goal += Vector2(rng.randf_range(-0.25, 0.25), rng.randf_range(-0.25, 0.25))
 				joy = joy.lerp(goal.limit_length(1.0), 0.2)
 				if both: body = body.lerp(bgoal.limit_length(1.0), 0.2)
-				if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy, body)
+				if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy, Vector2(body.x if not (both and b.tip_on) else tipping, body.y))
 				b.step(DT)
 				if b.mode >= BoardSim.Mode.WIPEOUT: break
 			var e := b.wipe_reason; attempts += tries.size(); clean += b.clean_airs

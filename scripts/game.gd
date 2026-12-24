@@ -3,6 +3,8 @@ extends Node3D
 ## display does, and the picture is interpolated between ticks.
 
 const TICK := 1.0 / 60.0
+## Jumps and tubes play this many times slower.
+const SLOW_MO := 1.5
 const SAVE := "user://dawn2.cfg"
 ## Bump when the feel defaults change, so old saved sliders don't hide the new tuning.
 const FEEL_VERSION := 2
@@ -41,6 +43,8 @@ var _guard := SmoothGuard.new()
 var _coached := 0
 ## Landing reminders left to show.
 var _air_coach := 4
+## Seconds of balance bar help left to show.
+var _bar_coach := 8.0
 
 
 func _ready() -> void:
@@ -108,7 +112,7 @@ func start_daily() -> void:
 	playing = true
 	_sit_at_peak()
 	_save()
-	hud.callout("%s, #%d" % [str(daily["name"]).to_upper(), daily["number"]], 2.6)
+	hud.callout("STORM WARNING" if daily["weather"] == "storm" else "%s, #%d" % [str(daily["name"]).to_upper(), daily["number"]], 2.6)
 
 
 ## Midnight brings a new wave. Whoever is out on yesterday's gets to finish the ride.
@@ -132,6 +136,7 @@ func _sit_at_peak() -> void:
 	_summary_up = false
 	_set_called = false
 	score = RideScore.new()
+	score.mult = float(daily.get("mult", 1.0)) if on_daily else 1.0
 	_acc = 0.0
 	hud.hide_summary()
 	touch.enabled = true
@@ -139,7 +144,10 @@ func _sit_at_peak() -> void:
 	rider.clear_wake()
 	cam.reset()
 	_new_wave_in_view()
-	air.set_hour(_hour, wave_view)
+	var sky: String = daily.get("weather", "clear") if on_daily else "clear"
+	air.set_hour(_hour, wave_view, sky)
+	sounds.weather = sky
+	wave_view.set_rain(air.rain, 1.0 if sky == "storm" else 0.0)
 	shore.set_tint(air.fog_color)
 	spray.set_tint(air.foam_color)
 	rider.set_tint(air.foam_color)
@@ -160,8 +168,8 @@ func _process(dt: float) -> void:
 		get_viewport().scaling_3d_scale = _guard.scale
 	dt = minf(dt, 0.1)
 	var run := playing and not hud.is_paused()
-	# Slow motion only for the big moments: a proper air.
-	var want := 0.55 if sim.mode == BoardSim.Mode.AIR and sim.gap > 1.0 else 1.0
+	var big := (sim.mode == BoardSim.Mode.AIR and sim._real_air) or (sim.mode == BoardSim.Mode.RIDE and sim.in_tube)
+	var want := 1.0 / SLOW_MO if big else 1.0
 	_slow = lerpf(_slow, want, 1.0 - exp(-9.0 * dt))
 	if run:
 		_acc += dt * _slow
@@ -229,9 +237,12 @@ func render(t: float, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 	shore.sync(cx)
 	spray.sync(lineup.wave, lineup.wave.break_z())
 	cam.sync(sim, p, maxf(dt, 0.0001))
+	if air.sync(dt, cam):
+		# Far lightning takes a while to be heard.
+		sounds.thunder(air.strike_delay, air.strike_power)
 	var sp := lineup.takeoff_spot()
 	var mx := sp.x - cx
-	_marker.visible = playing and sim.mode == BoardSim.Mode.WAIT and sim.assist > 0.25 and mx > 4.0
+	_marker.visible = playing and not show_off and sim.mode == BoardSim.Mode.WAIT and sim.assist > 0.25 and mx > 4.0
 	_marker.position = Vector3(mx, 0.12, sp.y)
 	_marker.rotation.y += dt * 0.6
 
@@ -275,6 +286,12 @@ func _drain() -> void:
 				sounds.shot("wipeout", 0.7, 1.2)
 				cam.kick(0.7)
 				_buzz(80)
+			"gust":
+				hud.callout("GUST!", 0.8)
+				sounds.shot("gust", 0.8)
+				_buzz(35)
+			"peak":
+				hud.callout("PEAK  %.1f s" % e[1] + _plus(worth))
 			"popup":
 				hud.callout("CRITICAL DROP" if e[1] > 0.22 else "UP AND RIDING")
 				sounds.shot("popup", 0.8)
@@ -337,6 +354,11 @@ func _guide(dt: float) -> void:
 	touch.balance = sim.balance
 	touch.ideal = sim.lean_want
 	touch.ideal_a = lerpf(touch.ideal_a, smoothstep(0.2, 0.6, absf(sim.lean_want)) if sim.mode == BoardSim.Mode.RIDE else 0.0, minf(1.0, 10.0 * dt))
+	touch.tip = sim.tip
+	touch.tip_a = move_toward(touch.tip_a, 1.0 if playing and sim.tip_on else 0.0, dt * (6.0 if sim.tip_on else 3.0))
+	touch.tip_hard = clampf(sim.tip_t / 8.0, 0.0, 1.0)
+	if sim.tip_on and absf(sim.tip) > 0.62 and Engine.get_process_frames() % 9 == 0:
+		_buzz(12)
 	if not playing:
 		hud.thumbs([])
 		hud.hint("")
@@ -358,7 +380,13 @@ func _guide(dt: float) -> void:
 				hud.hint("Good. Keep it full until the wave lifts you")
 		BoardSim.Mode.RIDE:
 			hud.thumbs([])
-			if sim.balance < 0.32 or sim._still_t > 1.6:
+			if sim.tip_on:
+				if _bar_coach > 0:
+					hud.hint("Right thumb left and right. Stay in the middle")
+					_bar_coach -= dt
+				else:
+					hud.hint("")
+			elif sim.balance < 0.32 or sim._still_t > 1.6:
 				hud.hint("Lean with the turn!" if sim.lean_match < -0.15 else "Losing your balance! Keep moving")
 				if sim.balance < 0.3 and Engine.get_process_frames() % 12 == 0:
 					_buzz(15)

@@ -353,6 +353,16 @@ const BREAKS := {
 }
 
 
+## Storm gusts, 0 = none. They come and go with the wave's own clock, so every try gets the same ones.
+var gusts := 0.0
+
+
+func gust_now() -> float:
+	if gusts <= 0.0:
+		return 0.0
+	return gusts * smoothstep(0.25, 0.8, sin(time * 1.25) * 0.6 + sin(time * 0.47 + 1.3) * 0.6)
+
+
 ## Today's challenge wave, in the same form as BREAKS. Set by Lineup.start_daily().
 static var daily_spec := {}
 

@@ -11,11 +11,12 @@ Stages 1 to 3 are in: riding physics, look and sound, and free surf with sets, s
 4. **Left thumb steers**: up = climb, down = drop, left = race ahead, right = slow down (stall for a tube, or cut back if you're far ahead).
 5. **Right thumb moves your weight**: left = front foot (speed), right = back foot (tight turns, loads the board), up = lean into the wave, down = lean out. Lean the same way you steer and turns are tighter, faster and steadier; the faint ring shows where the turn wants you. Lean the wrong way and you fall.
 6. To pump: back foot as you drop, front foot as you climb. The coloured rim is your balance. Freeze or let go and it runs out. In the air, hold down to land, left/right to spin.
-7. While paddling, slide your thumb left on PADDLE to lean forward and catch the wave sooner. Come back to the middle before a steep drop.
+7. In the tube, or perched on the peak, a **balance bar** appears: push your right thumb left and right to keep the marker in the middle. It gets harder the longer you stay. Jumps and tubes play in slow motion.
+8. While paddling, slide your thumb left on PADDLE to lean forward and catch the wave sooner. Come back to the middle before a steep drop.
 
 Surfers: **Kai**, **Dot** the hen and **Chomp** the crocodile. They all ride the same.
 
-**DAILY WAVE**: one new wave each day, generated from the date, the same for everyone. Unlimited tries on the identical wave, three goals (stars), best score, and a streak for every day you earn at least one star. Saturdays are big. Copy your result to share it.
+**DAILY WAVE**: one new wave each day, generated from the date, the same for everyone. Unlimited tries on the identical wave, three goals (stars), best score, and a streak for every day you earn at least one star. Saturdays are big. About one day in five is a storm (bigger, gusts that shove you, lightning, points x1.3); there are rain and fog days too. Copy your result to share it.
 
 **SURF** changes the break, swell, tide, wind and time of day. **TUNE** has live feel sliders.
 Keyboard: WASD steers, arrows move your weight.
@@ -30,6 +31,7 @@ godot --headless --script tools/soak.gd              # full game loop with a bot
 xvfb-run godot --rendering-method mobile --script tools/anim_strip.gd -- build/anim   # film every move up close
 xvfb-run godot --rendering-method mobile --script tools/lookbook.gd -- build/look     # menu and turntable of every character
 godot --headless --script tools/daily_check.gd -- 90 v    # surfs 90 days of daily waves: catchable? fair?
+godot --headless --script tools/tip_check.gd              # how long the balance bar can be held, and how often it storms
 python3 tools/make_textures.py [name ...]             # rebake ocean, foam, clouds, spray, hides
 python3 tools/make_characters.py ...                 # resculpt the characters (steps are at the top of the file)
 python3 tools/make_sounds.py                         # rebuild every sound

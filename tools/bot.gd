@@ -6,7 +6,7 @@ static func ride(l: Lineup, sd: int, tube_mood := 0.35) -> Dictionary:
 	var rng := RandomNumberGenerator.new(); rng.seed = 1000 + sd
 	var w := l.wave; var sp := l.takeoff_spot()
 	var b := BoardSim.new(w); b.sit(sp.y + rng.randf_range(-4, 9), sp.x + rng.randf_range(-5, 5) - l.crest_x())
-	var score := RideScore.new(); var style := rng.randf(); var tapt := 0.0; var think := 0.0; var phase := 1.0; var end := "time"; var missed := false
+	var score := RideScore.new(); score.mult = float(l.daily.get("mult", 1.0)); var style := rng.randf(); var tapt := 0.0; var think := 0.0; var phase := 1.0; var end := "time"; var missed := false; var tipping := 0.0
 	var goal := Vector2.ZERO; var joy := Vector2.ZERO; var body := Vector2.ZERO; var bgoal := Vector2.ZERO
 	for i in 60 * 120:
 		l.advance(DT); think -= DT
@@ -14,6 +14,7 @@ static func ride(l: Lineup, sd: int, tube_mood := 0.35) -> Dictionary:
 		if b.mode == BoardSim.Mode.PRONE and i * DT > tapt: b.stroke(true); tapt = i * DT + rng.randf_range(0.3, 0.55)
 		if think <= 0.0:
 			think = rng.randf_range(0.18, 0.32)
+			tipping = clampf(-(b.tip * 1.5 + b._tip_v * 0.5) + rng.randf_range(-0.2, 0.2), -1.0, 1.0)
 			if b.mode == BoardSim.Mode.PRONE:
 				if b.is_wave_carrying(): b.try_popup()
 			else:
@@ -33,7 +34,7 @@ static func ride(l: Lineup, sd: int, tube_mood := 0.35) -> Dictionary:
 				if b.mode == BoardSim.Mode.AIR: bgoal = Vector2(0.6, 0)
 				goal += Vector2(rng.randf_range(-0.25, 0.25), rng.randf_range(-0.25, 0.25))
 		joy = joy.lerp(goal.limit_length(1.0), 0.2); body = body.lerp(bgoal.limit_length(1.0), 0.2)
-		if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy, body)
+		if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy, Vector2(body.x if not b.tip_on else tipping, body.y))
 		b.step(DT)
 		for e in b.events:
 			score.feed(e)
