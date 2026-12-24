@@ -5,8 +5,12 @@ render_mode cull_disabled, specular_schlick_ggx;
 uniform sampler2D surf_tab : filter_nearest, repeat_disable;
 uniform sampler2D jet_tab : filter_nearest, repeat_disable;
 uniform sampler2D reef_tab : filter_nearest, repeat_disable;
-uniform sampler2D noise_a : filter_linear_mipmap, repeat_enable;
-uniform sampler2D noise_n : hint_normal, filter_linear_mipmap, repeat_enable;
+// Baked by tools/make_textures.py. water: slopes + height. foam: lace, lumps, slopes of the lumps.
+uniform sampler2D water_t : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D foam_t : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform vec3 u_sun_dir = vec3(-0.6, 0.4, 0.7);
+uniform vec3 u_sun = vec3(1.0);
+uniform vec3 u_amb = vec3(0.5);
 uniform float u_time;
 uniform float u_height;
 uniform float u_speed;
@@ -18,10 +22,10 @@ uniform float u_wind;
 uniform vec2 u_swells[4];
 uniform vec3 u_rider;
 uniform vec2 u_rider_uv = vec2(0.5);
+// deep: what the open water scatters back. glow: the light that comes through a thin wave.
 uniform vec3 deep : source_color = vec3(0.008, 0.10, 0.15);
 uniform vec3 mid : source_color = vec3(0.015, 0.26, 0.30);
 uniform vec3 glow : source_color = vec3(0.16, 0.66, 0.56);
-uniform vec3 foam_col : source_color = vec3(0.93, 0.97, 0.98);
 
 const float TAU_MIN = -10.0;
 const float TAU_STEP = 0.25;
@@ -36,6 +40,7 @@ varying float v_col;
 varying float v_kind;
 varying vec3 v_p;
 varying float v_h;
+varying vec3 v_ta;
 
 vec3 reef(float z) {
 	float f = clamp(z - u_shift - REEF_Z0, 0.0, float(REEF_N) - 1.001);
@@ -96,8 +101,9 @@ void vertex() {
 	// Whitewater is lumpy and tall.
 	float foam = smoothstep(2.2, 3.8, tau) * smoothstep(5.5 * h, 1.2 * h, p.x) * smoothstep(-2.5 * h, -0.3 * h, p.x);
 	float a = p.x - p.y;
-	float lump = texture(noise_a, vec2(z * 0.09, a * 0.09 + u_time * 0.35)).r + 0.5 * texture(noise_a, vec2(z * 0.23, a * 0.21 - u_time * 0.5)).r;
-	if (v_kind < 0.5) p += n * foam * (lump - 0.45) * 0.75 * h * 0.5;
+	float lump = textureLod(foam_t, vec2(z * 0.045, a * 0.045 + u_time * 0.10), 3.0).g + 0.55 * textureLod(foam_t, vec2(z * 0.13, a * 0.12 - u_time * 0.21), 3.0).g;
+	if (v_kind < 0.5) p += n * foam * (lump - 0.55) * 0.42 * h;
+	v_ta = length(pq) > 1e-5 ? normalize(pq) : vec3(1.0, 0.0, 0.0);
 	VERTEX = p;
 	NORMAL = n;
 	v_tau = tau;
@@ -106,67 +112,95 @@ void vertex() {
 	v_h = h;
 }
 
+vec2 sl(vec2 t) { return (t - 0.5) * 2.0; }
+
 void fragment() {
-	vec3 n = normalize(NORMAL);
-	if (!FRONT_FACING && v_kind > 0.5) n = -n;
+	vec3 nw = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	if (!FRONT_FACING && v_kind > 0.5) nw = -nw;
 	// a = distance along the water's path. Adding speed * time makes the texture ride with the water,
 	// so you see it draw up the face the way real water does.
 	float a = v_p.x - v_p.y * 1.15 + u_speed * u_time;
-	vec2 w = vec2(v_p.z, a);
 	float hy = clamp(v_p.y / v_h, 0.0, 1.2);
 	float dist = length(VERTEX);
-	float near = exp(-dist * 0.018);
-
-	vec3 nm = texture(noise_n, w * vec2(0.075, 0.05)).xyz * 2.0 - 1.0;
-	vec3 nm2 = texture(noise_n, w * vec2(0.24, 0.13) + 0.3).xyz * 2.0 - 1.0;
-	vec3 ripple = (VIEW_MATRIX * vec4(nm.x * 0.6 + nm2.x * 0.5, 0.0, nm.y * 0.6 + nm2.y * 0.5, 0.0)).xyz;
-	n = normalize(n + ripple * mix(0.05, 0.24, near) * (1.0 + 0.9 * max(u_wind, 0.0)));
-
-	float n1 = texture(noise_a, w * vec2(0.055, 0.03)).r;
-	float n2 = texture(noise_a, w * vec2(0.21, 0.10)).r;
-	float n3 = texture(noise_a, w * vec2(0.62, 0.34)).r;
-	float cells = n2 * 0.6 + n3 * 0.4;
-
-	// Light comes through the thin top of a steep wave.
+	float near = exp(-dist * 0.03);
+	float far = smoothstep(50.0, 220.0, dist);
+	float jet = step(0.5, v_kind);
+	float j = v_col / float(NJ - 1);
 	float steep = smoothstep(-5.0, -0.3, v_tau) * (1.0 - smoothstep(2.4, 3.6, v_tau));
-	float in_wave = smoothstep(-0.8 * v_h, 0.1, v_p.x) * (1.0 - smoothstep(2.0 * v_h, 4.0 * v_h, v_p.x));
-	float thin = smoothstep(0.30, 1.0, hy) * steep * in_wave;
-	if (v_kind > 0.5) thin = 0.85;
-	vec3 col = mix(deep, mid, clamp(0.20 + hy * 0.75 + (n1 - 0.5) * 0.35, 0.0, 1.0));
-	col = mix(col, glow, thin * 0.62);
+	float in_wave = max(jet, smoothstep(-0.8 * v_h, 0.1, v_p.x) * (1.0 - smoothstep(2.0 * v_h, 4.0 * v_h, v_p.x)));
+	float face = steep * in_wave;
 
-	// Foam: streaks drawn up the face, a white lip, then the broken wave.
-	float f = 0.0;
-	float streak = texture(noise_a, vec2(v_p.z * 0.17, a * 0.024)).r;
-	f += smoothstep(0.50, 0.98, streak * 0.62 + n2 * 0.38) * 0.30 * steep * in_wave * smoothstep(0.05, 0.4, hy);
+	// --- Surface: big soft undulation, wind ripple, fine sparkle. The face pulls it all long and glassy.
+	float pull = mix(1.0, 0.42, face);
+	vec2 q = vec2(a * pull, v_p.z);
+	vec4 w1 = texture(water_t, q / 27.0);
+	vec4 w2 = texture(water_t, q.yx / vec2(9.0, 7.5) + vec2(0.31, u_time * 0.021));
+	vec4 w3 = texture(water_t, q / 2.3 + vec2(u_time * 0.05, 0.17));
+	vec2 s = sl(w1.rg) * 0.17 + sl(w2.gr) * 0.12 + sl(w3.rg) * 0.13 * near;
+	s *= mix(1.0, 0.62, face) * (1.0 + 1.1 * max(u_wind, 0.0)) * mix(1.0, 0.45, far);
+
+	// --- Where the foam is (0..1), before breaking it into lace.
+	float cov = 0.0;
+	float wob = w1.b - 0.5;
 	if (v_kind > 0.5) {
-		float j = v_col / float(NJ - 1);
-		float edge = smoothstep(0.45, 1.0, j);
-		f = max(f, smoothstep(0.60 - edge * 0.38, 0.86 - edge * 0.30, cells));
+		// The lip leaves as clear water and tears itself white on the way down.
+		cov = mix(0.22, 1.08, pow(clamp(j * 1.15, 0.0, 1.0), 1.15)) + wob * 0.35;
 	} else {
-		float lip = smoothstep(-0.9, 0.1, v_tau) * smoothstep(0.90, 1.0, hy) * in_wave;
-		f = max(f, lip * smoothstep(0.35, 0.6, cells + 0.12));
+		// Old foam drawn up the face, and patches on the flat from the waves before.
+		cov = 0.17 * face * smoothstep(0.02, 0.35, hy) * smoothstep(1.02, 0.75, hy);
+		cov += 0.30 * smoothstep(0.5 * v_h, 3.0 * v_h, v_p.x) * smoothstep(-6.0, 1.0, v_tau) * smoothstep(-0.1, 0.35, wob);
+		cov = max(cov, smoothstep(-1.1, 0.2, v_tau) * smoothstep(0.90, 1.0, hy) * in_wave * (0.75 + wob));
 		float broke = smoothstep(2.0, 3.2, v_tau);
-		float reach = smoothstep(4.6 * v_h, 1.6 * v_h, v_p.x + (n1 - 0.5) * 3.0);
-		float behind = smoothstep(-13.0 * v_h, -1.0 * v_h, v_p.x);
-		f = max(f, broke * reach * smoothstep(0.62 - 0.50 * behind, 0.80 - 0.42 * behind, cells + 0.10));
-		// Splash zone where the lip lands.
-		float hit = smoothstep(0.9, 1.4, v_tau) * exp(-pow((v_p.x / v_h - 1.45) * 1.5, 2.0));
-		f = max(f, hit * smoothstep(0.30, 0.55, cells + 0.1));
+		float reach = smoothstep(4.8 * v_h, 1.9 * v_h, v_p.x + wob * 9.0);
+		// Behind the wave the white dissolves slowly.
+		float behind = smoothstep(-15.0 * v_h, -0.6 * v_h, v_p.x);
+		cov = max(cov, broke * reach * mix(0.26, 1.08, behind * behind));
+		cov = max(cov, smoothstep(0.9, 1.4, v_tau) * exp(-pow((v_p.x / v_h - 1.45) * 1.5, 2.0)) * 1.05);
 	}
-	f = clamp(f, 0.0, 1.0);
+	cov = clamp(cov, 0.0, 1.1);
+	vec2 fq = mix(vec2(v_p.z / 8.0, a / 8.0), vec2(v_p.z / 7.0, a / 11.5), clamp(face + jet, 0.0, 1.0));
+	vec4 f1 = texture(foam_t, fq);
+	vec4 f2 = texture(foam_t, fq.yx * 2.7 + 0.37);
+	float lace = f1.r * 0.80 + f2.r * 0.20;
+	float f = smoothstep(1.0 - cov - 0.09, 1.0 - cov + 0.13, lace) * smoothstep(0.0, 0.06, cov);
+	f = mix(f, clamp(cov, 0.0, 1.0), far * 0.85);
+	float thick = smoothstep(0.55, 1.0, cov) * f;
+	float puff = f1.g * 0.6 + f2.g * 0.4;
 
 	// Never let the curtain or foam hide the rider: dissolve water between the camera and the board.
-	float rider_d = length((VIEW_MATRIX * vec4(u_rider, 1.0)).xyz);
+	float hash = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5);
 	if (v_kind > 0.5 || v_tau > 1.0) {
-		float cut = smoothstep(1.7, 0.7, dist) + smoothstep(rider_d * 0.9, rider_d * 0.6, dist) * step(0.35, abs(1.0 - smoothstep(0.0, 0.16, length(SCREEN_UV - u_rider_uv))));
-		if (cut > 0.02 && n3 * 0.5 + fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5) * 0.5 < cut) discard;
+		float rider_d = length((VIEW_MATRIX * vec4(u_rider, 1.0)).xyz);
+		float cut = mix(smoothstep(0.9, 0.4, dist), smoothstep(1.7, 0.7, dist), jet) + smoothstep(rider_d * 0.9, rider_d * 0.6, dist) * (1.0 - smoothstep(0.03, 0.17, length((SCREEN_UV - u_rider_uv) * vec2(VIEWPORT_SIZE.x / VIEWPORT_SIZE.y, 1.0))));
+		if (cut > 0.02 && f1.r * 0.45 + hash * 0.55 < cut) discard;
 	}
+	// The edge of the lip is ragged, not cut with scissors.
+	if (v_kind > 0.5 && lace < smoothstep(0.72, 1.0, j) * 0.8) discard;
 
-	float fres = pow(1.0 - clamp(dot(n, normalize(VIEW)), 0.0, 1.0), 4.0);
-	NORMAL = n;
-	ALBEDO = mix(col, foam_col, f);
-	ROUGHNESS = mix(0.10, 0.85, f);
-	SPECULAR = mix(0.55, 0.2, f);
-	EMISSION = glow * thin * (1.0 - f) * 0.16 + col * 0.10 + foam_col * f * 0.10 + vec3(0.55, 0.68, 0.74) * fres * (1.0 - f) * 0.20;
+	// --- Light. Water swallows red first, so how thick the wave is decides its colour.
+	vec2 fs = (sl(f1.ba) + sl(f2.ab) * 0.7) * mix(0.25, 1.0, thick);
+	vec2 sn = mix(s, fs * 0.45, f);
+	vec3 n = normalize(nw - (vec3(0.0, 0.0, 1.0) * sn.y + v_ta * sn.x) * sign(dot(nw, nw) + 1.0));
+	vec3 view_w = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	float through = mix(7.0, 0.45, smoothstep(0.25, 1.02, hy)) * v_h / 5.0;
+	through = mix(through, 0.35 + 0.5 * (1.0 - j), jet) + (w1.b - 0.5) * 0.9 + sn.x * 1.2;
+	through = max(through, 0.15);
+	vec3 pass = exp(-vec3(0.62, 0.150, 0.165) * through);
+	float back = 0.35 + 0.95 * pow(clamp(dot(-view_w, normalize(u_sun_dir)), 0.0, 1.0), 2.0);
+	vec3 lit = glow * pass * (u_sun * back * 0.75 + u_amb * 0.35) * face * exp(-through * 0.20);
+	float facing = clamp(dot(n, view_w), 0.0, 1.0);
+	vec3 body = mix(deep, mid, clamp(0.10 + 0.55 * hy * face + wob * 0.35, 0.0, 1.0)) * (u_amb * 0.75 + u_sun * 0.18);
+	// Air stirred into the water turns it milky before it turns white.
+	vec3 milk = mix(mid, vec3(0.55, 0.80, 0.78), 0.45) * (u_amb * 0.5 + u_sun * 0.22);
+	vec3 water = (body + lit) * mix(0.75, 1.0, facing);
+	water = mix(water, milk, clamp(cov * 1.1 - 0.10, 0.0, 0.62) * (0.45 + 0.55 * f2.g));
+
+	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	ALBEDO = mix(vec3(0.012, 0.03, 0.035), vec3(0.84, 0.95, 0.93) * mix(1.0, mix(0.55, 1.04, puff), thick), f);
+	ROUGHNESS = mix(mix(0.05, 0.24, 1.0 - exp(-dist * 0.012)), 0.92, f);
+	SPECULAR = mix(0.36, 0.15, f);
+	// Sun behind thin foam and spray lights it from inside.
+	vec3 pale = mix(vec3(dot(u_sun, vec3(0.3, 0.6, 0.1))) * vec3(0.98, 1.04, 0.94), u_sun, 0.30);
+	vec3 inner = pale * back * mix(0.17, 0.17 * puff + 0.07, thick);
+	EMISSION = water * (1.0 - f) + vec3(0.92, 0.97, 1.0) * inner * f;
 }

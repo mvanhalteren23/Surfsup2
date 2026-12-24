@@ -24,7 +24,7 @@ func setup() -> void:
 
 func set_tint(c: Color) -> void:
 	for m in _mats:
-		m.albedo_color = Color(0.97, 0.99, 1.0).lerp(c, 0.35)
+		m.albedo_color = c
 
 
 func sync(w: Wave, bz: float) -> void:
@@ -80,7 +80,7 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	# Without this, sizes are ignored and unborn particles (size zero) draw as a black clump.
 	mat.billboard_keep_scale = true
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_texture = _puff()
+	droplets(mat, c)
 	mat.vertex_color_use_as_albedo = true
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_mats.append(mat)
@@ -91,6 +91,7 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	c.mesh = m
 	c.custom_aabb = AABB(Vector3(-40, -10, -40), Vector3(80, 40, 80))
 	c.layers = 0
+	c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(c)
 	return c
 
@@ -115,15 +116,11 @@ static func settle(c: CPUParticles3D) -> void:
 		c.layers = 1 # (GeometryInstance transparency does nothing on the mobile renderer)
 
 
-static func _puff() -> ImageTexture:
-	var f := FastNoiseLite.new()
-	f.frequency = 0.05
-	f.fractal_octaves = 4
-	var im := Image.create(64, 64, false, Image.FORMAT_RGBA8)
-	for y in 64:
-		for x in 64:
-			var r := Vector2(x - 31.5, y - 31.5).length() / 31.5
-			var a := clampf((1.0 - r) * 1.5 + f.get_noise_2d(x, y) * 0.9 * (1.0 - r * 0.5), 0.0, 1.0) * smoothstep(1.0, 0.65, r)
-			im.set_pixel(x, y, Color(1, 1, 1, a))
-	im.generate_mipmaps()
-	return ImageTexture.create_from_image(im)
+## Four pictures of real droplets, picked at random.
+static func droplets(mat: StandardMaterial3D, c: CPUParticles3D) -> void:
+	mat.albedo_texture = preload("res://assets/tex/spray.png")
+	mat.particles_anim_h_frames = 2
+	mat.particles_anim_v_frames = 2
+	mat.particles_anim_loop = false
+	c.anim_offset_max = 1.0
+	c.angle_max = 360.0

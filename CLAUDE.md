@@ -17,3 +17,6 @@
 - The mobile renderer ignores `GeometryInstance3D.transparency`, and a second DirectionalLight3D breaks the sun.
 - Characters live in `RiderView.CAST` and share one skeleton. They are sculpted in `tools/make_characters.py`; never edit `assets/*.res` by hand. Keep them our own designs, not film or game characters. Check changes with `tools/lookbook.gd` and `tools/anim_strip.gd -- <dir> <move> <id>`.
 - Particle materials need `billboard_keep_scale = true`, or unborn particles draw as a black blob.
+- **Look: as realistic as possible, but always smooth** (Matt's choices, Dec 2026). Heavy detail is baked offline by `tools/make_textures.py` into `assets/tex` and only looked up on the phone. `SmoothGuard` lowers the 3D resolution if frames run long; don't remove it. Compare drawing cost with the last release before shipping a graphics change.
+- Water colour comes from how thick the wave is (`through` in `wave.gdshader`), foam from a 0..1 coverage broken into lace. Change those, don't paint over them.
+- Bodies carry rest position in UV/UV2 and material id in UV2.y for `body.gdshader`; after resculpting, always repack.

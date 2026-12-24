@@ -69,16 +69,18 @@ var _wake_mi := MeshInstance3D.new()
 var _trail: Array = [] # [pos, q, width, age]
 var _trail_t := 0.0
 var _wake_v := 0.0
+var _wake_mat := ShaderMaterial.new()
+var _board_mat := ShaderMaterial.new()
 var _spray_mats: Array[StandardMaterial3D] = []
 var _roll := 0.0
 
 
 func setup() -> void:
 	_board = MeshInstance3D.new()
-	var bm := _mat(Color.WHITE, 0.22)
-	bm.vertex_color_use_as_albedo = true
-	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_board.material_override = bm
+	_board_mat.shader = preload("res://shaders/board.gdshader")
+	_board_mat.set_shader_parameter("noise_t", preload("res://assets/tex/skin.png"))
+	_board.material_override = _board_mat
+	_board.mesh = _board_mesh()
 	add_child(_board)
 	_load_rig()
 	set_character("kai")
@@ -91,22 +93,18 @@ func setup() -> void:
 	add_child(lm)
 
 	_fill_light()
-	_spray = _particles(300, 0.75, 0.13, true)
+	_spray = _particles(300, 0.75, 0.24, true)
 	_drops = _particles(260, 0.95, 0.022, false)
-	_splash = _particles(130, 1.2, 0.34, true)
+	_splash = _particles(130, 1.2, 0.55, true)
 	_splash.one_shot = true
 	_splash.explosiveness = 0.92
 	_splash.emitting = false
 	_wake_mi.mesh = _wake
 	_wake_mi.top_level = true
-	var wm := StandardMaterial3D.new()
-	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	wm.vertex_color_use_as_albedo = true
-	wm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_spray_mats.append(wm)
-	wm.albedo_texture = _foam_tex()
-	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_wake_mi.material_override = wm
+	_wake_mat.shader = preload("res://shaders/wake.gdshader")
+	_wake_mat.set_shader_parameter("foam_t", preload("res://assets/tex/foam.png"))
+	_wake_mi.material_override = _wake_mat
+	_wake_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_wake_mi)
 
 
@@ -115,20 +113,14 @@ func set_character(id: String) -> void:
 		return
 	who = id
 	_body.mesh = load("res://assets/%s.res" % id)
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	mat.roughness = CAST[id]["rough"]
-	mat.rim_enabled = true
-	mat.rim = 0.3
-	mat.rim_tint = 0.6
-	_body.material_override = mat
-	_board.mesh = _board_mesh(CAST[id]["nose"], CAST[id]["pad"])
+	_board_mat.set_shader_parameter("nose", CAST[id]["nose"])
+	_board_mat.set_shader_parameter("pad", CAST[id]["pad"])
 
 
 func set_tint(c: Color) -> void:
 	for m in _spray_mats:
-		m.albedo_color = Color(Color(0.97, 0.99, 1.0).lerp(c, 0.35), 0.8)
+		m.albedo_color = Color(c, 0.9)
+	_wake_mat.set_shader_parameter("tint", c)
 
 
 ## New wave: drop the wake and start the pose fresh.
@@ -643,6 +635,11 @@ func _load_rig() -> void:
 	_sk.add_child(_body)
 	_body.skin = _sk.create_skin_from_rest_transforms()
 	_body.skeleton = NodePath("..")
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/body.gdshader")
+	mat.set_shader_parameter("hide_t", preload("res://assets/tex/hide.png"))
+	mat.set_shader_parameter("skin_t", preload("res://assets/tex/skin.png"))
+	_body.material_override = mat
 
 
 ## The tail trails off the back of the board, each joint lagging the one before it.
@@ -702,7 +699,7 @@ func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt:
 	if riding and _trail_t > 0.045:
 		_trail_t = 0.0
 		var tail := p - f * 0.8
-		_trail.push_front([sim.wave.point(tail.z, sim.q), sim.q, 0.10 + 0.16 * absf(sim.bank), 0.0, _wake_v])
+		_trail.push_front([sim.wave.point(tail.z, sim.q), sim.q, 0.13 + 0.20 * absf(sim.bank), 0.0, _wake_v])
 		_wake_v += 0.09
 		if _trail.size() > 30:
 			_trail.pop_back()
@@ -712,13 +709,13 @@ func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt:
 		for i in _trail.size():
 			var t: Array = _trail[i]
 			var nx: Vector3 = _trail[mini(i + 1, _trail.size() - 1)][0] - _trail[maxi(i - 1, 0)][0]
-			var side: Vector3 = nx.cross(up).normalized() * (t[2] * 0.7 + t[3] * 0.22)
+			var side: Vector3 = nx.cross(up).normalized() * (t[2] * 0.8 + t[3] * 0.42) * clampf(0.3 + t[3] * 4.0, 0.0, 1.0)
 			var al := clampf(1.0 - t[3] / 1.4, 0.0, 1.0) * clampf(t[3] * 14.0 + 0.3, 0.0, 1.0)
-			_wake.surface_set_color(Color(1, 1, 1, al))
+			_wake.surface_set_color(Color(clampf(t[3] / 1.4, 0.0, 1.0), 1, 1, al))
 			_wake.surface_set_normal(up)
 			_wake.surface_set_uv(Vector2(0.0, t[4]))
 			_wake.surface_add_vertex(t[0] + up * 0.05 + side)
-			_wake.surface_set_color(Color(1, 1, 1, al))
+			_wake.surface_set_color(Color(clampf(t[3] / 1.4, 0.0, 1.0), 1, 1, al))
 			_wake.surface_set_normal(up)
 			_wake.surface_set_uv(Vector2(1.0, t[4]))
 			_wake.surface_add_vertex(t[0] + up * 0.05 - side)
@@ -744,7 +741,10 @@ func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:
 	# Without this, sizes are ignored and unborn particles (size zero) draw as a black clump.
 	mat.billboard_keep_scale = true
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_texture = SprayView._puff() if soft else _dot()
+	if soft:
+		SprayView.droplets(mat, c)
+	else:
+		mat.albedo_texture = _dot()
 	mat.vertex_color_use_as_albedo = true
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_spray_mats.append(mat)
@@ -755,25 +755,9 @@ func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:
 	g.set_color(1, Color(1, 1, 1, 0.0))
 	c.color_ramp = g
 	c.layers = 0
+	c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(c)
 	return c
-
-
-static func _foam_tex() -> ImageTexture:
-	# Broken foam, solid along the middle and ragged at the edges.
-	var f := FastNoiseLite.new()
-	f.noise_type = FastNoiseLite.TYPE_CELLULAR
-	f.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
-	f.frequency = 0.09
-	var im := f.get_seamless_image(64, 128)
-	var o := Image.create(64, 128, false, Image.FORMAT_RGBA8)
-	for y in 128:
-		for x in 64:
-			var e := absf(x / 31.5 - 1.0)
-			var a := smoothstep(0.0, 0.35, im.get_pixel(x, y).r * 0.9 + 0.25 - e * 0.85)
-			o.set_pixel(x, y, Color(1, 1, 1, a * 0.85))
-	o.generate_mipmaps()
-	return ImageTexture.create_from_image(o)
 
 
 static func _dot() -> GradientTexture2D:
@@ -797,8 +781,8 @@ func _fill_light() -> void:
 	l.position = Vector3(-2.6, 2.2, -1.6)
 	l.omni_range = 7.0
 	l.omni_attenuation = 0.4
-	l.light_color = Color(1.0, 0.90, 0.78)
-	l.light_energy = 0.9
+	l.light_color = Color(1.0, 0.95, 0.89)
+	l.light_energy = 1.15
 	l.light_specular = 0.15
 	l.light_cull_mask = 2
 	add_child(l)
@@ -813,11 +797,12 @@ func _mat(c: Color, rough: float) -> StandardMaterial3D:
 	return m
 
 
-func _board_mesh(nose: Color, pad: Color) -> ArrayMesh:
-	# 6'0 shortboard: outline, rocker, foiled thickness.
+func _board_mesh() -> ArrayMesh:
+	# 6'0 shortboard: outline, rocker, foiled thickness. The shader does the finish.
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var n := 28
+	var n := 56
+	var m := 14
 	var rows := []
 	for i in n + 1:
 		var t := float(i) / n # 0 nose .. 1 tail
@@ -828,27 +813,27 @@ func _board_mesh(nose: Color, pad: Color) -> ArrayMesh:
 		var th := 0.032 * sin(PI * clampf(t * 0.9 + 0.06, 0, 1)) + 0.006
 		rows.append([Vector3(0, rock, lerpf(-0.95, 0.90, t)), hw, th])
 	for i in n:
-		var a: Array = rows[i]
-		var b: Array = rows[i + 1]
-		var c := Color(0.96, 0.96, 0.93)
-		if i < 7:
-			c = nose
-		if i >= 21 and i < 26:
-			c = pad
 		for top in [1.0, -1.0]:
-			for k in 4:
-				var x0 := -1.0 + k * 0.5
-				var x1 := x0 + 0.5
-				var pts := [_bp(a, x0, top), _bp(b, x0, top), _bp(b, x1, top), _bp(a, x1, top)]
-				st.set_color(c if top > 0.0 else Color(0.9, 0.9, 0.88))
+			for k in m:
+				# Bunched toward the rails, where the curve is.
+				var x0 := sin((float(k) / m - 0.5) * PI)
+				var x1 := sin((float(k + 1) / m - 0.5) * PI)
+				var pts := [[i, x0], [i + 1, x0], [i + 1, x1], [i, x1]]
+				st.set_color(Color(1.0 if top > 0.0 else 0.0, 1, 0))
 				var order := [0, 3, 2, 0, 2, 1] if top > 0.0 else [0, 2, 3, 0, 1, 2]
 				for o in order:
-					st.add_vertex(pts[o])
+					var r: Array = rows[pts[o][0]]
+					st.set_uv(Vector2(pts[o][1] * r[1], float(pts[o][0]) / n))
+					st.add_vertex(_bp(r, pts[o][1], top))
 	for x in [-0.12, 0.0, 0.12]:
 		var z := 0.62 if x != 0.0 else 0.78
-		st.set_color(Color(0.1, 0.1, 0.12))
-		for v in [Vector3(x, 0.02, z - 0.07), Vector3(x, 0.02, z + 0.05), Vector3(x * 1.15, -0.11, z + 0.08)]:
-			st.add_vertex(v)
+		st.set_color(Color(0, 0, 0))
+		st.set_uv(Vector2.ZERO)
+		# Swept fin outline.
+		var fin := [Vector3(x, 0.02, z - 0.075), Vector3(x * 1.05, -0.03, z - 0.045), Vector3(x * 1.11, -0.08, z + 0.005), Vector3(x * 1.15, -0.112, z + 0.075), Vector3(x * 1.10, -0.07, z + 0.050), Vector3(x * 1.04, -0.02, z + 0.040), Vector3(x, 0.02, z + 0.05)]
+		for q in 5:
+			for v in [fin[0], fin[q + 1], fin[q + 2]]:
+				st.add_vertex(v)
 	st.generate_normals()
 	return st.commit()
 

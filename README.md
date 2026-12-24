@@ -27,6 +27,7 @@ godot --headless --script tools/takeoff_test.gd      # catching waves from good 
 godot --headless --script tools/soak.gd              # full game loop with a bot; also checks limbs and frame cost
 xvfb-run godot --rendering-method mobile --script tools/anim_strip.gd -- build/anim   # film every move up close
 xvfb-run godot --rendering-method mobile --script tools/lookbook.gd -- build/look     # menu and turntable of every character
+python3 tools/make_textures.py [name ...]             # rebake ocean, foam, clouds, spray, hides
 python3 tools/make_characters.py ...                 # resculpt the characters (steps are at the top of the file)
 python3 tools/make_sounds.py                         # rebuild every sound
 bash tools/build_apk.sh                              # signed APK (needs tools/debug.keystore, not in git)

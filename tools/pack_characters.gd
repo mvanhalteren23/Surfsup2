@@ -14,6 +14,13 @@ func _initialize() -> void:
 		a[Mesh.ARRAY_BONES] = f.get_buffer(nv * 16).to_int32_array()
 		a[Mesh.ARRAY_WEIGHTS] = f.get_buffer(nv * 16).to_float32_array()
 		a[Mesh.ARRAY_INDEX] = f.get_buffer(nf * 12).to_int32_array()
-		var m := ArrayMesh.new(); m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+		# The shader paints pores, feathers and scales on by rest position: UV = x, y; UV2 = z, material; CUSTOM0 = rest normal.
+		var mt := f.get_buffer(nv * 4).to_float32_array(); var uv := PackedVector2Array(); var uv2 := PackedVector2Array(); var rn := PackedFloat32Array()
+		uv.resize(nv); uv2.resize(nv); rn.resize(nv * 3)
+		for i in nv:
+			var p: Vector3 = a[Mesh.ARRAY_VERTEX][i]; var q: Vector3 = a[Mesh.ARRAY_NORMAL][i]
+			uv[i] = Vector2(p.x, p.y); uv2[i] = Vector2(p.z, mt[i]); rn[i * 3] = q.x; rn[i * 3 + 1] = q.y; rn[i * 3 + 2] = q.z
+		a[Mesh.ARRAY_TEX_UV] = uv; a[Mesh.ARRAY_TEX_UV2] = uv2; a[Mesh.ARRAY_CUSTOM0] = rn
+		var m := ArrayMesh.new(); m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_CUSTOM_RGB_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		print(id, " ", ResourceSaver.save(m, "res://assets/%s.res" % id, ResourceSaver.FLAG_COMPRESS))
 	quit()

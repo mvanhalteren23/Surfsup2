@@ -32,6 +32,7 @@ var _summary_up := false
 var _set_called := false
 var _hour := 8.0
 var _fps_t := 0.0
+var _guard := SmoothGuard.new()
 var _fps_n := 0
 var _coached := 0
 ## Landing reminders left to show.
@@ -110,8 +111,8 @@ func _sit_at_peak() -> void:
 	_new_wave_in_view()
 	air.set_hour(_hour, wave_view)
 	shore.set_tint(air.fog_color)
-	spray.set_tint(air.fog_color)
-	rider.set_tint(air.fog_color)
+	spray.set_tint(air.foam_color)
+	rider.set_tint(air.foam_color)
 	_prev = _snap()
 
 
@@ -125,6 +126,8 @@ func _snap() -> Dictionary:
 
 
 func _process(dt: float) -> void:
+	if _guard.tick(dt):
+		get_viewport().scaling_3d_scale = _guard.scale
 	dt = minf(dt, 0.1)
 	var run := playing and not hud.is_paused()
 	# Slow motion only for the big moments: a proper air.

@@ -7,8 +7,8 @@ var _mat := ShaderMaterial.new()
 
 func setup(w: Wave) -> void:
 	_mat.shader = preload("res://shaders/wave.gdshader")
-	_mat.set_shader_parameter("noise_a", _noise(false))
-	_mat.set_shader_parameter("noise_n", _noise(true))
+	_mat.set_shader_parameter("water_t", preload("res://assets/tex/water.png"))
+	_mat.set_shader_parameter("foam_t", preload("res://assets/tex/foam.png"))
 	mesh = _grid()
 	material_override = _mat
 	custom_aabb = AABB(Vector3(-900, -30, -600), Vector3(1800, 80, 1500))
@@ -40,6 +40,13 @@ func set_colors(deep: Color, mid: Color, glow: Color) -> void:
 	_mat.set_shader_parameter("glow", glow)
 
 
+## Direction to the sun, its colour x strength, and the light from the whole sky.
+func set_light(dir: Vector3, sun: Color, amb: Color) -> void:
+	_mat.set_shader_parameter("u_sun_dir", dir)
+	_mat.set_shader_parameter("u_sun", Vector3(sun.r, sun.g, sun.b))
+	_mat.set_shader_parameter("u_amb", Vector3(amb.r, amb.g, amb.b))
+
+
 func sync(time: float, rider: Vector3) -> void:
 	_mat.set_shader_parameter("u_time", time)
 	# Snap to the grid so vertices don't crawl over the wave.
@@ -49,29 +56,6 @@ func sync(time: float, rider: Vector3) -> void:
 	var c := get_viewport().get_camera_3d()
 	if c != null and not c.is_position_behind(r):
 		_mat.set_shader_parameter("u_rider_uv", c.unproject_position(r) / get_viewport().get_visible_rect().size)
-
-
-func _noise(as_normal: bool) -> NoiseTexture2D:
-	var f := FastNoiseLite.new()
-	f.seed = 7 if as_normal else 3
-	f.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH if as_normal else FastNoiseLite.TYPE_CELLULAR
-	f.frequency = 0.02 if as_normal else 0.035
-	f.fractal_octaves = 3
-	if not as_normal:
-		f.cellular_return_type = FastNoiseLite.RETURN_DISTANCE2_SUB
-		f.cellular_jitter = 1.0
-		f.domain_warp_enabled = true
-		f.domain_warp_amplitude = 18.0
-	var t := NoiseTexture2D.new()
-	t.width = 512
-	t.height = 512
-	t.seamless = true
-	t.generate_mipmaps = true
-	t.as_normal_map = as_normal
-	t.bump_strength = 5.0
-	t.invert = not as_normal
-	t.noise = f
-	return t
 
 
 func _grid() -> ArrayMesh:

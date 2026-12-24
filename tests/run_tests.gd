@@ -132,6 +132,15 @@ func _initialize() -> void:
 
 
 func _process(_d: float) -> bool:
+	if _frame == 0:
+		var sg := SmoothGuard.new()
+		for i in 1200: sg.tick(1 / 110.0)
+		ok(is_equal_approx(sg.scale, 1.0), "a fast phone draws at full sharpness")
+		for i in 400: sg.tick(1 / 45.0)
+		ok(sg.scale < 0.8 and sg.scale >= SmoothGuard.LOWEST, "a slow spell lowers the 3D sharpness (%.2f)" % sg.scale)
+		var low := sg.scale
+		for i in 20000: sg.tick(1 / 100.0)
+		ok(low < 0.8 and sg.scale > 0.95, "it comes back when there's room (%.2f)" % sg.scale)
 	# The real game, driven by real touch events. Everything above can pass while the joystick is dead
 	# (it was, for three releases), so nothing ships without this.
 	_frame += 1
