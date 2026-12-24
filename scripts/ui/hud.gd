@@ -8,6 +8,8 @@ signal thumb(id: String, on: bool)
 signal setting_changed
 signal menu_opened
 signal picked
+signal daily_go
+signal share
 
 const INK := Color(0.02, 0.09, 0.13, 0.66)
 const TEAL := Color(0.05, 0.42, 0.46, 0.92)
@@ -48,6 +50,14 @@ var _top: HBoxContainer
 var _chips := {}
 var _sliders := {}
 var _cond: Label
+var _daily: PanelContainer
+var _daily_btn: Button
+var _daily_text: RichTextLabel
+var _daily_map: Control
+var _daily_wave := {}
+var _score: Label
+var _again: Button
+var _share_btn: Button
 
 
 func _ready() -> void:
@@ -82,6 +92,10 @@ func _ready() -> void:
 	_build_summary()
 	_build_tune()
 	_build_menu()
+	_build_daily()
+	_score = _label(38, Vector2(30, 122))
+	_score.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
+	_score.visible = false
 
 
 ## Zones for TouchInput, so these work while the other thumb is down.
@@ -93,11 +107,16 @@ func thumb_zones() -> Array:
 
 
 func is_paused() -> bool:
-	return _tune.visible or _menu.visible
+	return _tune.visible or in_menu()
+
+
+func in_menu() -> bool:
+	return _menu.visible or _daily.visible
 
 
 func show_menu(on: bool) -> void:
 	_menu.visible = on
+	_daily.visible = false
 	_tune.visible = false
 	_summary.visible = false
 	_top.visible = not on
@@ -148,9 +167,9 @@ func callout(t: String, secs := 1.5) -> void:
 func sync(sim: BoardSim, dt: float) -> void:
 	var riding := sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]
 	_speed.visible = riding
-	_info.visible = not riding and not _menu.visible
+	_info.visible = not riding and not in_menu()
 	_speed.text = "%d km/h" % roundi(sim.ground_speed() * 3.6)
-	_fps.visible = not _menu.visible
+	_fps.visible = not in_menu()
 	_fps.text = "%d fps" % Engine.get_frames_per_second()
 	_call_t -= dt
 	if sim.in_tube:
@@ -164,7 +183,145 @@ func show_summary(sim: BoardSim, title: String, wave_name: String, best: Diction
 	t += "[font_size=26]Ride  %.0f s, %.0f m\nTop speed  %.0f km/h\nTurns  %d      Airs  %d\nLongest tube  %.1f s[/font_size]\n" % [sim.ride_time, maxf(sim.distance, 0.0), sim.top_speed * 3.6, sim.turns, sim.airs, sim.tube_best]
 	t += "[font_size=22][color=#9fd8d8]Best: %.0f m ride, %.1f s tube[/color][/font_size]" % [best.get("distance", 0.0), best.get("tube", 0.0)]
 	_sum_label.text = t
+	_again.text = "BACK TO THE LINEUP"
+	_share_btn.visible = false
+	_place_summary(200)
 	_summary.visible = true
+
+
+func _place_summary(half: int) -> void:
+	_summary.offset_top = -half
+	_summary.offset_bottom = half
+
+
+## After a daily ride. fresh = goals ticked for the first time today, by index.
+func show_daily_summary(title: String, w: Dictionary, score: RideScore, rec: Dictionary, fresh: Array, new_best: bool, run: int) -> void:
+	var t := "[font_size=30][b]%s[/b][/font_size]\n[font_size=46][color=#ffdb73][b]%d[/b][/color][/font_size][font_size=22]  points%s[/font_size]\n" % [title, score.total(), "   NEW BEST" if new_best else "   best %d" % rec["best"]]
+	var bits := []
+	for k in [["Ride", "ride"], ["Turns", "turns"], ["Tubes", "tubes"], ["Airs", "airs"], ["Made it", "bonus"]]:
+		if score.parts[k[1]] >= 1.0:
+			bits.append("%s %d" % [k[0], roundi(score.parts[k[1]])])
+	t += "[font_size=20][color=#9fd8d8]%s[/color][/font_size]\n" % "  ".join(bits)
+	t += _goal_lines(w, int(rec["goals"]), fresh, 23)
+	t += "[font_size=20][color=#9fd8d8]%d day streak[/color][/font_size]" % run
+	_sum_label.text = t
+	_again.text = "SAME WAVE AGAIN"
+	_share_btn.text = "COPY RESULT TO SHARE"
+	_share_btn.visible = true
+	_place_summary(255)
+	_summary.visible = true
+
+
+func _goal_lines(w: Dictionary, mask: int, fresh: Array, size: int) -> String:
+	var t := ""
+	for i in 3:
+		var got := (mask >> i) & 1 == 1
+		t += "[font_size=%d][color=%s]%s  %s%s[/color][/font_size]\n" % [size, "#ffdb73" if got else "#dfe9ea", "★" if got else "☆", Daily.goal_text(w["goals"][i]), "  done!" if i in fresh else ""]
+	return t
+
+
+func set_daily(w: Dictionary, rec: Dictionary, run: int) -> void:
+	_daily_wave = w
+	var mask := int(rec.get("goals", 0))
+	var n := Daily.stars(mask)
+	_daily_btn.text = "DAILY WAVE  " + "★".repeat(n) + "☆".repeat(3 - n)
+	var d := Time.get_date_dict_from_unix_time(int(w["day"]) * 86400)
+	var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+	var tide: String = "Low tide" if w["tide"] < 0.4 else ("Mid tide" if w["tide"] < 0.6 else "High tide")
+	var wind: String = "strong offshore" if w["wind"] < -0.55 else ("light offshore" if w["wind"] < -0.12 else ("glassy" if w["wind"] < 0.15 else "onshore"))
+	var hr := int(w["hour"])
+	var t := "[font_size=22][color=#9fd8d8]Daily wave #%d   %s %d[/color][/font_size]\n" % [w["number"], months[d.month - 1], d.day]
+	t += "[font_size=44][b]%s[/b][/font_size]\n[font_size=24]%s.[/font_size]\n" % [w["name"], w["blurb"]]
+	t += "[font_size=22][color=#9fd8d8]%d ft faces, %d m long. %s, %s, %d %s[/color][/font_size]" % [roundi(float(w["height"]) * 3.28), w["length"], tide, wind, hr if hr <= 12 else hr - 12, "am" if hr < 12 else "pm"]
+	_daily_text.text = t
+	var g := _goal_lines(w, mask, [], 27)
+	g += "[font_size=22][color=#9fd8d8]%s   %d day streak[/color][/font_size]" % ["Best today: %d points" % rec["best"] if rec.has("best") else "Not surfed yet today", run]
+	_daily.get_meta("goals").text = g
+	_daily_map.queue_redraw()
+
+
+func show_daily() -> void:
+	_menu.visible = false
+	_daily.visible = true
+
+
+func score(v: int, on: bool) -> void:
+	_score.visible = on
+	_score.text = "%d" % v
+
+
+func _build_daily() -> void:
+	_daily = _panel()
+	_daily.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_daily.offset_left = 36
+	_daily.offset_right = 856
+	_daily.offset_top = -335
+	_daily.offset_bottom = 335
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	_daily.add_child(v)
+	_daily_text = _rich(v)
+	_daily_map = Control.new()
+	_daily_map.custom_minimum_size = Vector2(0, 112)
+	_daily_map.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_daily_map.draw.connect(_draw_map)
+	v.add_child(_daily_map)
+	_daily.set_meta("goals", _rich(v))
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(gap)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	v.add_child(h)
+	_button("BACK", Vector2(170, 74), Color(1, 1, 1, 0.12), h).pressed.connect(func(): show_menu(true))
+	var go := _button("PADDLE OUT", Vector2(0, 74), ORANGE, h)
+	go.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	go.add_theme_font_size_override("font_size", 32)
+	go.pressed.connect(func():
+		show_menu(false)
+		daily_go.emit())
+	_daily.visible = false
+
+
+func _rich(parent: Node) -> RichTextLabel:
+	var l := RichTextLabel.new()
+	l.bbcode_enabled = true
+	l.fit_content = true
+	l.scroll_active = false
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(l)
+	return l
+
+
+## The wave from the beach, drawn the way you'll ride it: right to left. Tall = big, bright = hollow.
+func _draw_map() -> void:
+	if _daily_wave.is_empty():
+		return
+	var sz := _daily_map.size
+	var secs: Array = _daily_wave["sections"]
+	var length: float = _daily_wave["length"]
+	var base := sz.y - 26.0
+	var n := 90
+	var prev := Vector2.ZERO
+	for i in n + 1:
+		var z := length * i / n
+		var hol := 0.0
+		var hgt := 1.0
+		for k in secs.size():
+			if z <= float(secs[k][0]) or k == secs.size() - 1:
+				hol = secs[k][3]
+				hgt = secs[k][2]
+				break
+		var fade := smoothstep(0.0, 0.05, float(i) / n) * (1.0 - 0.75 * smoothstep(0.86, 1.0, float(i) / n))
+		var pt := Vector2(sz.x * (1.0 - float(i) / n), base - (base - 6.0) * (hgt - 0.55) / 0.55 * fade)
+		if i > 0:
+			var c := Color(0.06, 0.33, 0.42).lerp(Color(0.45, 0.95, 0.88), smoothstep(0.3, 0.95, hol))
+			_daily_map.draw_colored_polygon(PackedVector2Array([Vector2(prev.x, base), prev, pt, Vector2(pt.x, base)]), c)
+			_daily_map.draw_line(prev, pt, Color(1, 1, 1, 0.85), 3.0, true)
+		prev = pt
+	var f := _daily_map.get_theme_default_font()
+	_daily_map.draw_string(f, Vector2(sz.x - 200, sz.y - 4), "Take off", HORIZONTAL_ALIGNMENT_RIGHT, 200, 18, Color(0.62, 0.85, 0.85))
+	_daily_map.draw_string(f, Vector2(0, sz.y - 4), "Bright = hollow", HORIZONTAL_ALIGNMENT_LEFT, 240, 18, Color(0.62, 0.85, 0.85))
 
 
 func hide_summary() -> void:
@@ -202,10 +359,15 @@ func _build_menu() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 11)
 	_menu.add_child(v)
+	var top := HBoxContainer.new()
+	v.add_child(top)
 	var title := Label.new()
 	title.text = "DAWN PATROL 2"
-	title.add_theme_font_size_override("font_size", 44)
-	v.add_child(title)
+	title.add_theme_font_size_override("font_size", 40)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(title)
+	_daily_btn = _button("DAILY WAVE", Vector2(330, 56), TEAL, top)
+	_daily_btn.pressed.connect(show_daily)
 	for ch in CHOICES:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 10)
@@ -251,7 +413,12 @@ func _build_summary() -> void:
 	_sum_label.fit_content = true
 	_sum_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(_sum_label)
-	_button("BACK TO THE LINEUP", Vector2(0, 78), ORANGE, v).pressed.connect(func(): next_wave.emit())
+	_again = _button("BACK TO THE LINEUP", Vector2(0, 78), ORANGE, v)
+	_again.pressed.connect(func(): next_wave.emit())
+	_share_btn = _button("COPY RESULT TO SHARE", Vector2(0, 58), TEAL, v)
+	_share_btn.pressed.connect(func():
+		share.emit()
+		_share_btn.text = "COPIED. PASTE IT ANYWHERE")
 	_summary.visible = false
 
 

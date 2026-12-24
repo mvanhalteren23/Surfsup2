@@ -15,6 +15,8 @@ Stages 1 to 3 are in: riding physics, look and sound, and free surf with sets, s
 
 Surfers: **Kai**, **Dot** the hen and **Chomp** the crocodile. They all ride the same.
 
+**DAILY WAVE**: one new wave each day, generated from the date, the same for everyone. Unlimited tries on the identical wave, three goals (stars), best score, and a streak for every day you earn at least one star. Saturdays are big. Copy your result to share it.
+
 **SURF** changes the break, swell, tide, wind and time of day. **TUNE** has live feel sliders.
 Keyboard: WASD steers, arrows move your weight.
 
@@ -27,6 +29,7 @@ godot --headless --script tools/takeoff_test.gd      # catching waves from good 
 godot --headless --script tools/soak.gd              # full game loop with a bot; also checks limbs and frame cost
 xvfb-run godot --rendering-method mobile --script tools/anim_strip.gd -- build/anim   # film every move up close
 xvfb-run godot --rendering-method mobile --script tools/lookbook.gd -- build/look     # menu and turntable of every character
+godot --headless --script tools/daily_check.gd -- 90 v    # surfs 90 days of daily waves: catchable? fair?
 python3 tools/make_textures.py [name ...]             # rebake ocean, foam, clouds, spray, hides
 python3 tools/make_characters.py ...                 # resculpt the characters (steps are at the top of the file)
 python3 tools/make_sounds.py                         # rebuild every sound

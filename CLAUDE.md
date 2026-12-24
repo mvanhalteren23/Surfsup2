@@ -20,3 +20,6 @@
 - **Look: as realistic as possible, but always smooth** (Matt's choices, Dec 2026). Heavy detail is baked offline by `tools/make_textures.py` into `assets/tex` and only looked up on the phone. `SmoothGuard` lowers the 3D resolution if frames run long; don't remove it. Compare drawing cost with the last release before shipping a graphics change.
 - Water colour comes from how thick the wave is (`through` in `wave.gdshader`), foam from a 0..1 coverage broken into lace. Change those, don't paint over them.
 - Bodies carry rest position in UV/UV2 and material id in UV2.y for `body.gdshader`; after resculpting, always repack.
+- **Wake**: `rider_view._lay_wake` only keeps where the board has been (along the wave, up the wave); `wake.gdshader` lays it on the surface. Wave geometry for every shader lives in `shaders/wave_shape.gdshaderinc`; give new materials to `WaveView.followers`.
+- **Daily wave**: `Daily.make(day)` builds everything from the date with no other input. Changing the generator, or the number or order of random calls, changes everyone's wave for that day, so only do it on purpose. After any change to it, to scoring or to physics, run `tools/daily_check.gd -- 90 v`: every wave must be catchable, no day without a reachable goal, tube goals makeable.
+- One frame-rate guard only (`SmoothGuard`).

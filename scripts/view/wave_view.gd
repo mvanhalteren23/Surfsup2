@@ -3,6 +3,8 @@ extends MeshInstance3D
 ## Draws a Wave. One static grid; the shader places every vertex from the wave's own tables.
 
 var _mat := ShaderMaterial.new()
+## Other materials drawn on this water (the wake). They get the same shape and time.
+var followers: Array[ShaderMaterial] = []
 
 
 func setup(w: Wave) -> void:
@@ -17,21 +19,27 @@ func setup(w: Wave) -> void:
 
 
 func set_wave(w: Wave) -> void:
-	_mat.set_shader_parameter("surf_tab", ImageTexture.create_from_image(w.surface_image()))
-	_mat.set_shader_parameter("jet_tab", ImageTexture.create_from_image(w.jet_image()))
-	_mat.set_shader_parameter("reef_tab", ImageTexture.create_from_image(w.reef_image()))
-	_mat.set_shader_parameter("u_height", w.height)
-	_mat.set_shader_parameter("u_speed", w.speed)
-	_mat.set_shader_parameter("u_shift", w.shift)
-	_mat.set_shader_parameter("u_chop", w.chop)
+	_share("surf_tab", ImageTexture.create_from_image(w.surface_image()))
+	_share("jet_tab", ImageTexture.create_from_image(w.jet_image()))
+	_share("reef_tab", ImageTexture.create_from_image(w.reef_image()))
+	_share("u_height", w.height)
+	_share("u_speed", w.speed)
+	_share("u_shift", w.shift)
+	_share("u_chop", w.chop)
 	_mat.set_shader_parameter("u_wind", w.wind)
+
+
+func _share(k: String, v: Variant) -> void:
+	_mat.set_shader_parameter(k, v)
+	for m in followers:
+		m.set_shader_parameter(k, v)
 
 
 ## Waves behind this one: Vector2(offset, height), nearest first.
 func set_swells(s: PackedVector2Array) -> void:
 	while s.size() < 4:
 		s.append(Vector2(-4000, 0.01))
-	_mat.set_shader_parameter("u_swells", s)
+	_share("u_swells", s)
 
 
 func set_colors(deep: Color, mid: Color, glow: Color) -> void:
@@ -48,7 +56,7 @@ func set_light(dir: Vector3, sun: Color, amb: Color) -> void:
 
 
 func sync(time: float, rider: Vector3) -> void:
-	_mat.set_shader_parameter("u_time", time)
+	_share("u_time", time)
 	# Snap to the grid so vertices don't crawl over the wave.
 	_mat.set_shader_parameter("u_center_z", snappedf(rider.z, 0.5))
 	var r := rider + Vector3.UP * 0.6

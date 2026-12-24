@@ -4,10 +4,15 @@ const DT := 1.0 / 60.0
 var fails := 0
 var _g: Node
 var _frame := 0
+var _h0 := 0.0
+var _keep := ""
 func press(i: int, on: bool, p: Vector2) -> void:
 	var e := InputEventScreenTouch.new(); e.index = i; e.pressed = on; e.position = p; root.push_input(e, true)
 func drag(i: int, p: Vector2) -> void:
 	var e := InputEventScreenDrag.new(); e.index = i; e.position = p; root.push_input(e, true)
+func tap(b: Control) -> void:
+	for on in [true, false]:
+		var e := InputEventMouseButton.new(); e.button_index = MOUSE_BUTTON_LEFT; e.pressed = on; e.position = b.get_global_rect().get_center(); e.global_position = e.position; root.push_input(e, true)
 ## Rides in the real game with real thumbs. dir(t) = left thumb, body(t) = right thumb (null = not on the screen).
 func thumb(secs: float, dir: Callable, body := Callable()) -> Dictionary:
 	_g.hud.show_menu(false); _g.start_session(_g.hud.picks); _g.lineup.start("REEF", 1.0, 0.5, -0.3, 8, 5); _g._sit_at_peak()
@@ -127,7 +132,7 @@ func _initialize() -> void:
 		run(d, 9.0, func(s, t): s.stick = Vector2(sin(t * 2.3), 0.6); s.weight = cos(t) * 0.6)
 		res.append(d.pos)
 	ok(res[0] == res[1], "deterministic")
-	var src := FileAccess.get_file_as_string("res://shaders/wave.gdshader")
+	var src := FileAccess.get_file_as_string("res://shaders/wave_shape.gdshaderinc")
 	ok("NQ = %d;" % Wave.NQ in src and "NT = %d;" % Wave.NT in src and "NJ = %d;" % Wave.NJ in src and "REEF_N = %d;" % Wave.REEF_N in src, "shader and physics agree on table sizes")
 
 
@@ -141,9 +146,28 @@ func _process(_d: float) -> bool:
 		var low := sg.scale
 		for i in 20000: sg.tick(1 / 100.0)
 		ok(low < 0.8 and sg.scale > 0.95, "it comes back when there's room (%.2f)" % sg.scale)
+	if _frame == 0:
+		# Daily challenge: same date, same wave; fair and different every day.
+		var same := true; var names := {}; var rep := 0
+		for k in 365:
+			var d := Daily.make(Daily.FIRST_DAY + k)
+			same = same and str(d) == str(Daily.make(Daily.FIRST_DAY + k))
+			names[d.name + str(d.sections)] = 1
+			if k > 0 and Daily.make(Daily.FIRST_DAY + k - 1).style == d.style: rep += 1
+			if d.goals.size() != 3 or d.length < 100.0 or d.length > 480.0: same = false
+		ok(same and names.size() == 365, "a year of daily waves: repeatable, all different")
+		ok(rep < 25, "the same kind of wave rarely comes twice running (%d in a year)" % rep)
+		ok(Daily.make(Daily.FIRST_DAY + 3).style == "heavy" and Daily.number(Daily.FIRST_DAY) == 1, "26 Dec 2026 is a big Saturday")
+		var lg := {100: {"goals": 1}, 101: {"goals": 4}, 102: {"goals": 0}}
+		ok(Daily.streak(lg, 101) == 2 and Daily.streak(lg, 102) == 2 and Daily.streak(lg, 103) == 0, "streaks count days with a goal, and today isn't lost until it's over")
+		var l1 := Lineup.new(); l1.start_daily(Daily.make(Daily.FIRST_DAY)); var h1 := l1.wave.height; var t1 := l1.wave.t_break[200]
+		l1.skip_to_next(11.0); ok(l1.wave.height == h1 and l1.wave.t_break[200] == t1, "the daily wave is identical every try")
+		var sc := RideScore.new(); var p1 := sc.feed(["turn", 1.5, 1.5, 0.5]); var p2 := sc.feed(["turn", 1.5, 1.5, 0.5]); var p3 := sc.feed(["turn", 1.5, 1.5, 0.9])
+		ok(p2 < p1 and p3 > p2, "repeating a move scores less, variety scores more (%d, %d, %d)" % [p1, p2, p3])
 	# The real game, driven by real touch events. Everything above can pass while the joystick is dead
 	# (it was, for three releases), so nothing ships without this.
 	_frame += 1
+	if _frame > 100: return last_checks() if _frame == 103 else false
 	if _frame > 6:
 		print("[FAIL] script error in the touch tests"); quit(1); return true
 	if _frame == 1:
@@ -182,6 +206,33 @@ func _process(_d: float) -> bool:
 	press(1, false, Vector2.ZERO); _g.sim.start_riding(30.0, 0.5, 8.0); _g.touch._zone_touch[1] = (func(_o): pass); _g.touch._zone_from[1] = Vector2(1100, 500); _g._guide(DT)
 	drag(1, Vector2(1100, 500)); drag(1, Vector2(1100, 430))
 	ok(_g.touch.weigh.y > 0.5, "the STAND UP thumb carries on as the weight stick")
+	# Daily, from the menu to the result, by touch.
+	var keep: String = FileAccess.get_file_as_string(_g.SAVE)
+	_g.daily_log = {}; _g.hud.show_menu(true); _g._new_day(Daily.today())
+	tap(_g.hud._daily_btn); ok(_g.hud._daily.visible, "DAILY WAVE opens today's wave")
+	var gos: Array = _g.hud._daily.find_children("*", "Button", true, false).filter(func(x): return x.text == "PADDLE OUT")
+	tap(gos[0]); ok(_g.on_daily and _g.playing and not _g.hud.in_menu() and _g.lineup.break_id == Daily.ID, "PADDLE OUT starts it")
+	_g.sim.go(); press(1, false, Vector2.ZERO)
+	for i in 90:
+		if i % 25 == 0: _g.sim.stroke(true)
+		_g._process(DT)
+	ok(_g.rider._wake_mi.visible and _g.rider._wake_n > 15, "paddling leaves a wake (%d marks)" % _g.rider._wake_n)
+	_g.sim.start_riding(20.0, 0.5, 9.0); _g.rider.clear_wake(); _g._guide(DT); press(0, true, Vector2(200, 450))
+	for i in 240:
+		drag(0, Vector2(200, 450) + updown.call(i * DT) * 85.0); _g.touch._process(DT); _g._process(DT)
+	ok(_g.rider._wake_n > 25, "riding leaves a wake (%d marks)" % _g.rider._wake_n)
+	ok(_g.score.total() > 100 and _g.hud._score.visible, "the score climbs while you ride (%d)" % _g.score.total())
+	press(0, false, Vector2(200, 450)); _g.sim.wipe("TEST")
+	for i in 130: _g._process(DT)
+	ok(_g.hud._summary.visible and int(_g.daily_log[Daily.today()]["tries"]) == 1, "the result is shown and saved")
+	_h0 = _g.lineup.wave.height; _keep = keep; _frame = 100
+	return false
+## A frame later, when the result card has been laid out.
+func last_checks() -> bool:
+	tap(_g.hud._again); ok(_g.sim.mode == BoardSim.Mode.WAIT and _g.on_daily and _g.lineup.wave.height == _h0, "SAME WAVE AGAIN gives the same wave")
+	_g._save(); _g.daily_log = {}; _g._load(); ok(_g.daily_log.has(Daily.today()), "the daily record survives a restart")
+	if _keep != "": FileAccess.open(_g.SAVE, FileAccess.WRITE).store_string(_keep)
+	else: DirAccess.remove_absolute(ProjectSettings.globalize_path(_g.SAVE))
 	print("%d failure(s)" % fails)
 	quit(1 if fails > 0 else 0)
 	return true

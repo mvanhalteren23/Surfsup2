@@ -64,11 +64,17 @@ const _ORDER := {
 var _spray: CPUParticles3D
 var _drops: CPUParticles3D
 var _splash: CPUParticles3D
-var _wake := ImmediateMesh.new()
 var _wake_mi := MeshInstance3D.new()
-var _trail: Array = [] # [pos, q, width, age]
-var _trail_t := 0.0
+const WAKE_ROWS := 72
+const WAKE_LIFE := 3.6
+## Where the board has been, newest first. The shader puts it on the water. See shaders/wake.gdshader.
+var _wa := PackedVector4Array()
+var _wb := PackedVector4Array()
+var _wake_n := 0
+var _wake_t := 0.0
 var _wake_v := 0.0
+var _wake_wave: Wave
+var _wake_flip := 0
 var _wake_mat := ShaderMaterial.new()
 var _board_mat := ShaderMaterial.new()
 var _spray_mats: Array[StandardMaterial3D] = []
@@ -99,7 +105,12 @@ func setup() -> void:
 	_splash.one_shot = true
 	_splash.explosiveness = 0.92
 	_splash.emitting = false
-	_wake_mi.mesh = _wake
+	_wake_mi.mesh = _wake_grid()
+	_wake_mi.custom_aabb = AABB(Vector3(-300, -30, -400), Vector3(600, 80, 1100))
+	_wake_mi.visible = false
+	_wake_mat.set_shader_parameter("u_life", WAKE_LIFE)
+	_wa.resize(WAKE_ROWS)
+	_wb.resize(WAKE_ROWS)
 	_wake_mi.top_level = true
 	_wake_mat.shader = preload("res://shaders/wake.gdshader")
 	_wake_mat.set_shader_parameter("foam_t", preload("res://assets/tex/foam.png"))
@@ -125,7 +136,7 @@ func set_tint(c: Color) -> void:
 
 ## New wave: drop the wake and start the pose fresh.
 func clear_wake() -> void:
-	_trail.clear()
+	_wake_n = 0
 	_snap = true
 	_rag = false
 	_was_prone = false
@@ -688,38 +699,103 @@ func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt:
 		_drops.initial_velocity_min = _spray.initial_velocity_min * 1.1
 		_drops.initial_velocity_max = _spray.initial_velocity_max * 1.25
 
-	# The wake is left on the water, so it gets drawn up the face with it.
-	for t in _trail:
-		var a := sim.wave.point(t[0].z, t[1] - 0.5)
-		var b := sim.wave.point(t[0].z, t[1] + 0.5)
-		t[1] = clampf(t[1] - sim.wave.flow_speed(t[0].y, 0.0) * dt / maxf(0.02, a.distance_to(b)), 0.0, Wave.NQ - 1.0)
-		t[0] = sim.wave.point(t[0].z, t[1])
-		t[3] += dt
-	_trail_t += dt
-	if riding and _trail_t > 0.045:
-		_trail_t = 0.0
-		var tail := p - f * 0.8
-		_trail.push_front([sim.wave.point(tail.z, sim.q), sim.q, 0.13 + 0.20 * absf(sim.bank), 0.0, _wake_v])
-		_wake_v += 0.09
-		if _trail.size() > 30:
-			_trail.pop_back()
-	_wake.clear_surfaces()
-	if _trail.size() > 3:
-		_wake.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-		for i in _trail.size():
-			var t: Array = _trail[i]
-			var nx: Vector3 = _trail[mini(i + 1, _trail.size() - 1)][0] - _trail[maxi(i - 1, 0)][0]
-			var side: Vector3 = nx.cross(up).normalized() * (t[2] * 0.8 + t[3] * 0.42) * clampf(0.3 + t[3] * 4.0, 0.0, 1.0)
-			var al := clampf(1.0 - t[3] / 1.4, 0.0, 1.0) * clampf(t[3] * 14.0 + 0.3, 0.0, 1.0)
-			_wake.surface_set_color(Color(clampf(t[3] / 1.4, 0.0, 1.0), 1, 1, al))
-			_wake.surface_set_normal(up)
-			_wake.surface_set_uv(Vector2(0.0, t[4]))
-			_wake.surface_add_vertex(t[0] + up * 0.05 + side)
-			_wake.surface_set_color(Color(clampf(t[3] / 1.4, 0.0, 1.0), 1, 1, al))
-			_wake.surface_set_normal(up)
-			_wake.surface_set_uv(Vector2(1.0, t[4]))
-			_wake.surface_add_vertex(t[0] + up * 0.05 - side)
-		_wake.surface_end()
+	_lay_wake(sim, p, f, dt)
+
+
+## Leaves the wake on the water, so it gets drawn up the face with it. Paddling, sitting up and moving, or
+## riding: anything that pushes the board through the water leaves one. In the air there is a gap.
+func _lay_wake(sim: BoardSim, p: Vector3, f: Vector3, dt: float) -> void:
+	if _wake_wave != sim.wave:
+		_wake_wave = sim.wave
+		_wake_n = 0
+	# The water carries every point along. Half of them each frame is plenty.
+	_wake_flip = 1 - _wake_flip
+	for i in _wake_n:
+		var a := _wa[i]
+		a.z += dt
+		if i % 2 == _wake_flip:
+			var lo := sim.wave.point(a.x, a.y - 0.5)
+			var hi := sim.wave.point(a.x, a.y + 0.5)
+			a.y = clampf(a.y - sim.wave.flow_speed((lo.y + hi.y) * 0.5, 0.0) * dt * 2.0 / maxf(0.02, lo.distance_to(hi)), 0.0, Wave.NQ - 1.0)
+		_wa[i] = a
+	while _wake_n > 0 and _wa[_wake_n - 1].z > WAKE_LIFE:
+		_wake_n -= 1
+	var strength := 0.0
+	var width := 0.16
+	var white := 1.0
+	var spread := 0.55
+	var over := sim.speed_water
+	match sim.mode:
+		BoardSim.Mode.RIDE:
+			strength = smoothstep(1.5, 5.0, over) if sim.gap < 0.10 else 0.0
+			width = 0.17 + 0.20 * absf(sim.bank)
+			spread = 0.70 + 0.45 * clampf(over / 12.0, 0.0, 1.0)
+		BoardSim.Mode.PRONE:
+			# Quieter: a V of ripples, with white only where the hands and feet churn.
+			# Nothing while turning round on the spot.
+			var way := sim.vel - Vector3(-sim.wave.flow_speed(p.y, 0.0), 0, 0)
+			way.y = 0.0
+			strength = smoothstep(0.6, 1.4, over) * smoothstep(0.55, 0.9, way.normalized().dot(f))
+			white = 0.65 + 0.45 * smoothstep(0.45, 0.05, sim._stroke_t) + 0.3 * smoothstep(3.5, 6.0, over)
+			width = 0.36
+			spread = 0.45 + 0.30 * minf(over, 3.0)
+		BoardSim.Mode.WAIT:
+			strength = 0.7 * smoothstep(0.3, 1.0, sim.drift.length())
+			white = 0.12
+			width = 0.22
+			spread = 0.55
+	if showcase:
+		strength = 0.0
+	if strength > 0.0 or _wake_n > 0:
+		# Row 0 rides at the tail; every few hundredths of a second it is let go and a new one starts.
+		_wake_t += dt
+		if _wake_n == 0 or _wake_t > 0.052:
+			_wake_t = 0.0
+			_wake_n = mini(_wake_n + 1, WAKE_ROWS)
+			for i in range(_wake_n - 1, 0, -1):
+				_wa[i] = _wa[i - 1]
+				_wb[i] = _wb[i - 1]
+		var tail := p - f * (0.72 if sim.mode != BoardSim.Mode.PRONE else 0.55)
+		_wake_v += over * dt
+		if strength <= 0.0 and _wake_n > 1:
+			# Not touching, or not moving: keep the gap where the last mark was.
+			_wb[0] = _wb[1]
+		if strength > 0.0 or _wake_n > 1:
+			_wa[0] = Vector4(tail.z, sim.wave.closest_q(tail, sim.q), 0.0, strength)
+			_wb[0] = Vector4(width, _wake_v, white, spread)
+	_wake_mi.visible = _wake_n > 2
+	if not _wake_mi.visible:
+		return
+	# Unused rows fold up on the last real one.
+	var ea := _wa[_wake_n - 1]
+	ea.w = 0.0
+	for i in range(_wake_n, WAKE_ROWS):
+		_wa[i] = ea
+		_wb[i] = _wb[_wake_n - 1]
+	_wake_mat.set_shader_parameter("u_a", _wa)
+	_wake_mat.set_shader_parameter("u_b", _wb)
+
+
+func _wake_grid() -> ArrayMesh:
+	var cols := 13
+	var v := PackedVector3Array()
+	var uv := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for i in WAKE_ROWS:
+		for c in cols:
+			v.append(Vector3.ZERO)
+			uv.append(Vector2(i, c * 2.0 / (cols - 1) - 1.0))
+			if i < WAKE_ROWS - 1 and c < cols - 1:
+				var k := i * cols + c
+				idx.append_array(PackedInt32Array([k, k + 1, k + cols, k + 1, k + cols + 1, k + cols]))
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_INDEX] = idx
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
 
 
 func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:

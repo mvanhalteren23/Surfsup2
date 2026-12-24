@@ -353,10 +353,18 @@ const BREAKS := {
 }
 
 
+## Today's challenge wave, in the same form as BREAKS. Set by Lineup.start_daily().
+static var daily_spec := {}
+
+
+static func spec(id: String) -> Dictionary:
+	return daily_spec if id == Daily.ID else BREAKS[id]
+
+
 ## tide: 0 low .. 1 high. Low water makes it break harder, hollower and faster.
 ## wind: -1 strong offshore (clean, holds the lip up) .. +1 strong onshore (bumpy, crumbles).
 func load_break(id: String, size_scale: float = 1.0, tide: float = 0.5, p_wind: float = -0.3) -> void:
-	var b: Dictionary = BREAKS[id]
+	var b := spec(id)
 	var secs := []
 	for s in b["sections"]:
 		secs.append([s[0], s[1] * (1.0 + (0.5 - tide) * 0.18), s[2],
@@ -369,7 +377,7 @@ func load_break(id: String, size_scale: float = 1.0, tide: float = 0.5, p_wind: 
 ## World distance the crest sits from the reef's marker when the break starts. Bigger waves feel the
 ## bottom sooner, so they break further out.
 func break_x() -> float:
-	return -(height - float(BREAKS[name]["height"])) * 6.0
+	return -(height - float(spec(name)["height"])) * 6.0
 
 
 ## Where to sit (metres in front of the marker, + = toward the beach) for this wave to arrive at `z`

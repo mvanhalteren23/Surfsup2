@@ -14,6 +14,9 @@ var time := 0.0
 var waves: Array = []
 var wave := Wave.new()
 
+## The daily challenge: the same wave over and over, tide and wind held still.
+var daily := {}
+
 var _rng := RandomNumberGenerator.new()
 var _next_t := 0.0
 var _rising := true
@@ -22,6 +25,8 @@ var _wind0 := -0.3
 
 
 func start(p_break: String, p_size: float, p_tide: float, p_wind: float, p_hour: float, p_seed: int) -> void:
+	if p_break != Daily.ID:
+		daily = {}
 	break_id = p_break
 	size = p_size
 	_tide0 = p_tide
@@ -39,8 +44,18 @@ func start(p_break: String, p_size: float, p_tide: float, p_wind: float, p_hour:
 	_use(waves[0])
 
 
+func start_daily(d: Dictionary) -> void:
+	daily = d
+	Wave.daily_spec = {"height": d["height"], "sections": d["sections"]}
+	start(Daily.ID, 1.0, d["tide"], d["wind"], d["hour"], d["day"])
+
+
 ## A set: three to five waves, usually building to the biggest one near the end, then a lull.
 func _add_set() -> void:
+	if not daily.is_empty():
+		waves.append({"t": _next_t, "size": 1.0, "shift": 0.0, "n": 1, "of": 1})
+		_next_t += 15.0
+		return
 	var n := _rng.randi_range(3, 5)
 	var big := _rng.randi_range(1, n - 1)
 	for i in n:
@@ -56,6 +71,10 @@ func _add_set() -> void:
 
 
 func _drift() -> void:
+	if not daily.is_empty():
+		tide = _tide0
+		wind = _wind0
+		return
 	# A tide every ten minutes or so of play, and wind that slowly comes round.
 	var t := time / 600.0
 	tide = clampf(0.5 + 0.5 * sin(asin(clampf(_tide0 * 2.0 - 1.0, -1.0, 1.0)) + (t if _rising else -t) * PI), 0.0, 1.0)
@@ -106,7 +125,7 @@ func swells() -> PackedVector2Array:
 	var out := PackedVector2Array()
 	for i in range(1, mini(5, waves.size())):
 		var d: float = -(float(waves[i]["t"]) - float(waves[0]["t"])) * wave.speed
-		out.append(Vector2(d, float(waves[i]["size"]) * float(Wave.BREAKS[break_id]["height"]) * 0.74))
+		out.append(Vector2(d, float(waves[i]["size"]) * float(Wave.spec(break_id)["height"]) * 0.74))
 	return out
 
 
@@ -122,7 +141,7 @@ func eta(x: float) -> float:
 
 
 static func feet(p_break: String, s: float) -> int:
-	return roundi(float(Wave.BREAKS[p_break]["height"]) * s * 3.28)
+	return roundi(float(Wave.spec(p_break)["height"]) * s * 3.28)
 
 
 func tide_name() -> String:

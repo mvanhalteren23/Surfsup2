@@ -19,6 +19,12 @@ var hud := Hud.new()
 var touch := TouchInput.new()
 var sounds := Sounds.new()
 var best := {}
+## Daily challenge: today's wave, the current ride's score, and {day: {best, goals, tries}}.
+var daily := {}
+var on_daily := false
+var score := RideScore.new()
+var daily_log := {}
+var _day_t := 0.0
 var playing := false
 ## Tools and tests can drive the sim themselves.
 var autopilot := Callable()
@@ -31,9 +37,7 @@ var _paddle_btn := false
 var _summary_up := false
 var _set_called := false
 var _hour := 8.0
-var _fps_t := 0.0
 var _guard := SmoothGuard.new()
-var _fps_n := 0
 var _coached := 0
 ## Landing reminders left to show.
 var _air_coach := 4
@@ -48,6 +52,7 @@ func _ready() -> void:
 	air.setup()
 	add_child(rider)
 	rider.setup()
+	wave_view.followers.append(rider._wake_mat)
 	add_child(shore)
 	shore.setup()
 	add_child(spray)
@@ -66,6 +71,8 @@ func _ready() -> void:
 	add_child(hud)
 	hud.next_wave.connect(back_to_lineup)
 	hud.paddle_out.connect(func(): start_session(hud.picks))
+	hud.daily_go.connect(start_daily)
+	hud.share.connect(func(): DisplayServer.clipboard_set(Daily.share_text(daily, daily_log.get(daily["day"], {}), Daily.streak(daily_log, daily["day"]))))
 	hud.thumb.connect(_on_thumb)
 	hud.setting_changed.connect(_on_setting)
 	hud.menu_opened.connect(func(): touch.release())
@@ -75,12 +82,14 @@ func _ready() -> void:
 	_load()
 	hud.load_settings(sim)
 	hud.refresh_menu()
+	_new_day(Daily.today())
 	start_session(hud.picks)
 	playing = false
 	hud.show_menu(true)
 
 
 func start_session(p: Dictionary) -> void:
+	on_daily = false
 	rider.set_character(p.get("who", rider.who))
 	var seed_v := int(Time.get_unix_time_from_system()) % 100000
 	lineup.start(p["break"], p["size"], p["tide"], p["wind"], p["hour"], seed_v)
@@ -90,9 +99,29 @@ func start_session(p: Dictionary) -> void:
 	_save()
 
 
+func start_daily() -> void:
+	_new_day(Daily.today())
+	on_daily = true
+	rider.set_character(hud.picks.get("who", rider.who))
+	lineup.start_daily(daily)
+	_hour = daily["hour"]
+	playing = true
+	_sit_at_peak()
+	_save()
+	hud.callout("%s, #%d" % [str(daily["name"]).to_upper(), daily["number"]], 2.6)
+
+
+## Midnight brings a new wave. Whoever is out on yesterday's gets to finish the ride.
+func _new_day(day: int) -> void:
+	if daily.is_empty() or int(daily["day"]) != day:
+		daily = Daily.make(day)
+	hud.set_daily(daily, daily_log.get(day, {}), Daily.streak(daily_log, day))
+
+
 func back_to_lineup() -> void:
-	lineup.skip_to_next(13.0)
-	_hour = minf(19.0, _hour + 0.12)
+	lineup.skip_to_next(11.0 if on_daily else 13.0)
+	if not on_daily:
+		_hour = minf(19.0, _hour + 0.12)
 	_sit_at_peak()
 
 
@@ -102,6 +131,7 @@ func _sit_at_peak() -> void:
 	sim.sit(sp.y + 7.0, sp.x - 6.0 - lineup.crest_x())
 	_summary_up = false
 	_set_called = false
+	score = RideScore.new()
 	_acc = 0.0
 	hud.hide_summary()
 	touch.enabled = true
@@ -146,7 +176,11 @@ func _process(dt: float) -> void:
 	render(lerpf(_prev["t"], lineup.wave.time, k), p, f, n, dt * _slow if run else 0.0)
 	sounds.sync(sim, dt, not run)
 	_guide(dt)
-	_watch_fps(dt)
+	_day_t += dt
+	if _day_t > 5.0:
+		_day_t = 0.0
+		if hud.in_menu() and Daily.today() != int(daily["day"]):
+			_new_day(Daily.today())
 
 
 func tick() -> void:
@@ -184,7 +218,7 @@ func _hand_over() -> void:
 func render(t: float, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 	wave_view.sync(t, p)
 	# In the menu, away from the action, your surfer stands up to be looked at.
-	var show_off: bool = hud._menu.visible and sim.mode == BoardSim.Mode.WAIT
+	var show_off: bool = hud.in_menu() and sim.mode == BoardSim.Mode.WAIT
 	if rider.showcase != show_off:
 		rider.showcase = show_off
 		rider._snap = true
@@ -222,7 +256,10 @@ func _on_thumb(id: String, on: bool) -> void:
 
 
 func _drain() -> void:
+	if sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]:
+		score.sync_distance(sim.distance)
 	for e in sim.events:
+		var worth := score.feed(e)
 		match e[0]:
 			"go":
 				sounds.shot("paddle", 0.8)
@@ -253,7 +290,7 @@ func _drain() -> void:
 				var name := "BOTTOM TURN" if e[3] < 0.35 else ("TOP TURN" if e[3] > 0.68 else "CARVE")
 				if e[1] > 2.5:
 					name = "CUTBACK"
-				hud.callout(name, 0.9)
+				hud.callout(name + _plus(worth), 0.9)
 				sounds.shot("carve", clampf(e[2] * 0.28, 0.25, 0.95))
 				_buzz(22)
 			"clipped":
@@ -268,7 +305,7 @@ func _drain() -> void:
 				_buzz(25)
 			"air":
 				var t: String = "AIR  %.1f s" % e[1] if e[2] < 200.0 else "AIR %d" % (int(round(e[2] / 180.0)) * 180)
-				hud.callout(t if e[3] else t + "  (stiff)")
+				hud.callout((t if e[3] else t + "  (stiff)") + _plus(worth))
 				rider.burst(sim.pos, sim.normal * 6.0)
 				if e[3]:
 					_air_coach -= 1
@@ -276,7 +313,7 @@ func _drain() -> void:
 				cam.kick(0.5)
 				_buzz(45)
 			"tube":
-				hud.callout("TUBE  %.1f s" % e[1])
+				hud.callout("TUBE  %.1f s" % e[1] + _plus(worth))
 				sounds.shot("spit", 0.9)
 				_buzz(60)
 			"wipeout":
@@ -287,8 +324,13 @@ func _drain() -> void:
 	sim.events.clear()
 
 
+func _plus(worth: int) -> String:
+	return "  +%d" % worth if on_daily and worth > 0 else ""
+
+
 func _guide(dt: float) -> void:
 	hud.sync(sim, dt)
+	hud.score(score.total(), on_daily and playing and sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR])
 	touch.charge = sim.charge
 	touch.show_stick = playing
 	touch.dual = playing and sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]
@@ -339,6 +381,7 @@ func _guide(dt: float) -> void:
 			hud.hint("Hold down to land it" if _air_coach > 0 and sim._real_air and sim.vel.y < 1.0 else "")
 		BoardSim.Mode.WIPEOUT, BoardSim.Mode.DONE:
 			hud.thumbs([])
+			hud.info("")
 			hud.hint("")
 			if not _summary_up and (sim.mode_time > 1.5 or sim.mode == BoardSim.Mode.DONE):
 				_end_ride()
@@ -352,7 +395,7 @@ func _guide_lineup() -> void:
 	var eta := lineup.eta(wx)
 	var w := lineup.current()
 	hud.info(_wave_text() + "\n%s   %s" % [lineup.tide_name(), lineup.wind_name()])
-	if int(w["n"]) == 1 and eta < 15.0 and not _set_called:
+	if not on_daily and int(w["n"]) == 1 and eta < 15.0 and not _set_called:
 		_set_called = true
 		hud.callout("SET COMING", 2.0)
 		sounds.shot("set", 0.7)
@@ -387,6 +430,8 @@ func _guide_lineup() -> void:
 func _wave_text() -> String:
 	var w := lineup.current()
 	var eta := maxf(0.0, lineup.eta(lineup.crest_x() + sim.pos.x))
+	if on_daily:
+		return "%s   %d ft   %d s" % [daily["name"], roundi(float(daily["height"]) * 3.28), roundi(eta)]
 	return "Wave %d of %d   %d ft   %d s" % [w["n"], w["of"], Lineup.feet(lineup.break_id, w["size"]), roundi(eta)]
 
 
@@ -397,9 +442,34 @@ func _end_ride() -> void:
 	best["distance"] = maxf(best.get("distance", 0.0), sim.distance)
 	best["tube"] = maxf(best.get("tube", 0.0), sim.tube_best)
 	_save()
+	if on_daily:
+		_end_daily()
+		return
 	var title := sim.wipe_reason.capitalize() if sim.mode == BoardSim.Mode.WIPEOUT else "Clean ride"
 	var w := lineup.current()
 	hud.show_summary(sim, title, "%d ft, wave %d of %d" % [Lineup.feet(lineup.break_id, w["size"]), w["n"], w["of"]], best)
+
+
+func _end_daily() -> void:
+	var day: int = daily["day"]
+	var rec: Dictionary = daily_log.get(day, {"best": 0, "goals": 0, "tries": 0})
+	var fresh := []
+	for i in 3:
+		if Daily.met(daily["goals"][i], sim, score) and (int(rec["goals"]) >> i) & 1 == 0:
+			rec["goals"] = int(rec["goals"]) | (1 << i)
+			fresh.append(i)
+	var better := score.total() > int(rec["best"])
+	rec["best"] = maxi(int(rec["best"]), score.total())
+	rec["tries"] = int(rec["tries"]) + 1
+	daily_log[day] = rec
+	_save()
+	var run := Daily.streak(daily_log, day)
+	hud.set_daily(daily, rec, run)
+	var title := sim.wipe_reason.capitalize() if sim.mode == BoardSim.Mode.WIPEOUT else "Clean ride"
+	hud.show_daily_summary(title, daily, score, rec, fresh, better, run)
+	if not fresh.is_empty():
+		sounds.shot("set", 0.6, 1.4)
+		_buzz(60)
 
 
 func _build_marker() -> void:
@@ -417,20 +487,6 @@ func _build_marker() -> void:
 	_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-## Keeps the frame rate up by drawing the 3D view at a lower resolution when the phone needs it.
-func _watch_fps(dt: float) -> void:
-	_fps_t += dt
-	_fps_n += 1
-	if _fps_t < 2.0:
-		return
-	var fps := _fps_n / _fps_t
-	_fps_t = 0.0
-	_fps_n = 0
-	var vp := get_viewport()
-	if fps < 53.0 and vp.scaling_3d_scale > 0.6:
-		vp.scaling_3d_scale = maxf(0.6, vp.scaling_3d_scale - 0.1)
-
-
 func _on_setting() -> void:
 	hud.apply_settings(sim)
 	_save()
@@ -446,6 +502,7 @@ func _save() -> void:
 		c.set_value("best", k, best[k])
 	for k in hud.picks:
 		c.set_value("session", k, hud.picks[k])
+	c.set_value("daily", "log", daily_log)
 	c.set_value("feel", "version", FEEL_VERSION)
 	for s in Hud.SETTINGS:
 		c.set_value("feel", s[1], sim.get(s[1]))
@@ -459,6 +516,7 @@ func _load() -> void:
 	if c.has_section("best"):
 		for k in c.get_section_keys("best"):
 			best[k] = c.get_value("best", k)
+	daily_log = c.get_value("daily", "log", {})
 	for k in hud.picks:
 		hud.picks[k] = c.get_value("session", k, hud.picks[k])
 	if int(c.get_value("feel", "version", 0)) == FEEL_VERSION:
