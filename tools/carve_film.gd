@@ -1,12 +1,12 @@
 extends "res://tools/touch_test.gd"
-## Films the real game while a thumb carves up and down. -- <out.png>
+## Films the real game while two thumbs carve up and down. -- <out.png> [character]
 var strip := Image.create(1920, 1440, false, Image.FORMAT_RGB8)
 var k := 0
 var wait := 0
 func _process(_d: float) -> bool:
 	n += 1
 	if n < 25: return false
-	if n == 25: g.set_process(false); begin(); return false
+	if n == 25: g.set_process(false); if_who(); begin(); return false
 	if wait > 0:
 		wait -= 1
 		if wait == 0:
@@ -15,8 +15,10 @@ func _process(_d: float) -> bool:
 			if k == 12: strip.save_png(OS.get_cmdline_user_args()[0]); quit()
 		return false
 	for i in 20:
-		var e := InputEventScreenDrag.new(); e.index = 0
-		e.position = Vector2(260, 460) + plays[0][1].call(t / 60.0) * 80.0; root.push_input(e, true)
+		thumbs(t / 60.0)
 		g.touch._process(1.0 / 60.0); g._process(1.0 / 60.0); t += 1
 	wait = 3
 	return false
+
+func if_who() -> void:
+	if OS.get_cmdline_user_args().size() > 1: g.hud.picks["who"] = OS.get_cmdline_user_args()[1]

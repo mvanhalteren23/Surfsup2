@@ -77,6 +77,8 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	m.size = Vector2(size, size)
 	var mat := StandardMaterial3D.new()
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	# Without this, sizes are ignored and unborn particles (size zero) draw as a black clump.
+	mat.billboard_keep_scale = true
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.albedo_texture = _puff()
 	mat.vertex_color_use_as_albedo = true
@@ -93,15 +95,23 @@ func _make(n: int, life: float, size: float, alpha: float) -> CPUParticles3D:
 	return c
 
 
-## Particles draw as a black clump for a frame or two the very first time they start. Keep them unseen
-## until they have real positions and colours.
+## Particles draw as a black clump for a frame or two whenever they start from nothing. Keep them unseen
+## until they have real positions and colours, and again after every pause long enough for all to die.
 static func settle(c: CPUParticles3D) -> void:
-	if c.layers != 0 or not c.emitting:
-		return
 	var now := Engine.get_process_frames()
+	if not c.emitting:
+		if not c.has_meta("off"):
+			c.set_meta("off", Time.get_ticks_msec())
+		elif Time.get_ticks_msec() - int(c.get_meta("off")) > c.lifetime * 900.0:
+			c.layers = 0
+			c.remove_meta("since")
+		return
+	c.remove_meta("off")
+	if c.layers != 0:
+		return
 	if not c.has_meta("since"):
 		c.set_meta("since", now)
-	if now - int(c.get_meta("since")) > 6:
+	if now - int(c.get_meta("since")) > 3:
 		c.layers = 1 # (GeometryInstance transparency does nothing on the mobile renderer)
 
 

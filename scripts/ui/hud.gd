@@ -7,6 +7,7 @@ signal paddle_out
 signal thumb(id: String, on: bool)
 signal setting_changed
 signal menu_opened
+signal picked
 
 const INK := Color(0.02, 0.09, 0.13, 0.66)
 const TEAL := Color(0.05, 0.42, 0.46, 0.92)
@@ -20,6 +21,7 @@ const SETTINGS := [
 	["Glide", "drag_area", 0.0085, 0.0035],
 ]
 const CHOICES := [
+	["Surfer", "who", [["Kai", "kai"], ["Dot", "dot"], ["Chomp", "chomp"]]],
 	["Break", "break", [["Reef", "REEF"], ["Mellow", "MELLOW"]]],
 	["Swell", "size", [["Small", 0.7], ["Solid", 1.0], ["Big", 1.3]]],
 	["Tide", "tide", [["Low", 0.12], ["Mid", 0.5], ["High", 0.88]]],
@@ -27,7 +29,7 @@ const CHOICES := [
 	["Time", "hour", [["Dawn", 6.2], ["Morning", 8.5], ["Midday", 12.0], ["Evening", 17.0], ["Sunset", 18.8]]],
 ]
 
-var picks := {"break": "REEF", "size": 1.0, "tide": 0.5, "wind": -0.6, "hour": 8.5}
+var picks := {"who": "kai", "break": "REEF", "size": 1.0, "tide": 0.5, "wind": -0.6, "hour": 8.5}
 
 var _speed: Label
 var _info: Label
@@ -148,6 +150,7 @@ func sync(sim: BoardSim, dt: float) -> void:
 	_speed.visible = riding
 	_info.visible = not riding and not _menu.visible
 	_speed.text = "%d km/h" % roundi(sim.ground_speed() * 3.6)
+	_fps.visible = not _menu.visible
 	_fps.text = "%d fps" % Engine.get_frames_per_second()
 	_call_t -= dt
 	if sim.in_tube:
@@ -190,17 +193,18 @@ func refresh_menu() -> void:
 
 func _build_menu() -> void:
 	_menu = _panel()
-	_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_menu.offset_left = -500
-	_menu.offset_right = 500
-	_menu.offset_top = -325
-	_menu.offset_bottom = 325
+	# Left side; your surfer stands on the right.
+	_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_menu.offset_left = 36
+	_menu.offset_right = 856
+	_menu.offset_top = -335
+	_menu.offset_bottom = 335
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
+	v.add_theme_constant_override("separation", 11)
 	_menu.add_child(v)
 	var title := Label.new()
 	title.text = "DAWN PATROL 2"
-	title.add_theme_font_size_override("font_size", 52)
+	title.add_theme_font_size_override("font_size", 44)
 	v.add_child(title)
 	for ch in CHOICES:
 		var h := HBoxContainer.new()
@@ -213,17 +217,18 @@ func _build_menu() -> void:
 		h.add_child(l)
 		_chips[ch[1]] = []
 		for o in ch[2]:
-			var b := _button(o[0], Vector2(0, 62), Color(1, 1, 1, 0.12), h)
+			var b := _button(o[0], Vector2(0, 56), Color(1, 1, 1, 0.12), h)
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.pressed.connect(func():
 				picks[ch[1]] = o[1]
-				refresh_menu())
+				refresh_menu()
+				picked.emit())
 			_chips[ch[1]].append([b, o[1]])
 	_cond = Label.new()
 	_cond.add_theme_font_size_override("font_size", 24)
 	_cond.add_theme_color_override("font_color", Color(0.62, 0.85, 0.85))
 	v.add_child(_cond)
-	var go := _button("PADDLE OUT", Vector2(0, 80), ORANGE, v)
+	var go := _button("PADDLE OUT", Vector2(0, 74), ORANGE, v)
 	go.add_theme_font_size_override("font_size", 32)
 	go.pressed.connect(func():
 		show_menu(false)

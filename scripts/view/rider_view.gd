@@ -1,7 +1,24 @@
 class_name RiderView
 extends Node3D
-## Simple stand-in surfer posed from the physics: crouch, lean, load and weight all come from the sim.
+## The surfer, posed from the physics: crouch, lean, load and weight all come from the sim. Every character
+## in CAST is a mesh on the same skeleton, so a move made for one works for all of them.
 
+## id: name, how round they are (lifts them off the board lying and sitting), shine, board colours.
+const CAST := {
+	"kai": {"name": "Kai", "round": 0.0, "rough": 0.55, "nose": Color(0.95, 0.42, 0.16), "pad": Color(0.12, 0.13, 0.15)},
+	"dot": {"name": "Dot", "round": 0.085, "rough": 0.85, "nose": Color(0.36, 0.25, 0.55), "pad": Color(1.0, 0.44, 0.38)},
+	"chomp": {"name": "Chomp", "round": 0.045, "rough": 0.42, "nose": Color(0.97, 0.66, 0.14), "pad": Color(0.20, 0.41, 0.23)},
+}
+const TAIL := [Vector3(0, 0.99, -0.06), Vector3(0, 0.97, -0.24), Vector3(0, 0.95, -0.42), Vector3(0, 0.93, -0.60), Vector3(0, 0.92, -0.78)]
+
+var who := ""
+## Standing on show in the menu instead of sitting in the lineup.
+var showcase := false
+var _body: MeshInstance3D
+var _tail_dir: Array[Vector3] = [Vector3.BACK, Vector3.BACK, Vector3.BACK, Vector3.BACK, Vector3.BACK]
+var _tail_id: Array[int] = []
+var _dt := 0.016
+var _lean := 0.0
 var _board: MeshInstance3D
 var _sk: Skeleton3D
 var _id := {}
@@ -58,13 +75,13 @@ var _roll := 0.0
 
 func setup() -> void:
 	_board = MeshInstance3D.new()
-	_board.mesh = _board_mesh()
 	var bm := _mat(Color.WHITE, 0.22)
 	bm.vertex_color_use_as_albedo = true
 	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_board.material_override = bm
 	add_child(_board)
-	_load_body()
+	_load_rig()
+	set_character("kai")
 	var lm := MeshInstance3D.new()
 	lm.mesh = _leash
 	var lmat := _mat(Color(0.95, 0.42, 0.14), 0.6)
@@ -91,6 +108,22 @@ func setup() -> void:
 	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_wake_mi.material_override = wm
 	add_child(_wake_mi)
+
+
+func set_character(id: String) -> void:
+	if id == who or not CAST.has(id):
+		return
+	who = id
+	_body.mesh = load("res://assets/%s.res" % id)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = CAST[id]["rough"]
+	mat.rim_enabled = true
+	mat.rim = 0.3
+	mat.rim_tint = 0.6
+	_body.material_override = mat
+	_board.mesh = _board_mesh(CAST[id]["nose"], CAST[id]["pad"])
 
 
 func set_tint(c: Color) -> void:
@@ -143,6 +176,7 @@ func sync(sim: BoardSim, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 ## Order: hip, body up, chest facing, front hand, back hand, front foot, back foot, front knee, back knee, toes.
 func _pose(sim: BoardSim, dt: float) -> void:
 	_t += dt
+	_dt = dt
 	_watch(sim, dt)
 	var tumbling := sim.mode == BoardSim.Mode.WIPEOUT or sim.tumble > 0.0
 	if tumbling:
@@ -159,6 +193,18 @@ func _pose(sim: BoardSim, dt: float) -> void:
 	var look := Vector3(0, 0.02, -1)
 	var prone := 0.0
 	var stiff := 1.0
+	if showcase:
+		_board.transform = Transform3D.IDENTITY
+		_lead = 0.10 * sin(_t * 0.8)
+		pose = _stand_pose(sim, 0.12 + 0.05 * sin(_t * 1.6))
+		pose[3] = pose[0] + (pose[1] as Vector3) * 0.45 + Vector3(-0.34, -0.10, -0.36)
+		pose[4] = pose[0] + (pose[1] as Vector3) * 0.45 + Vector3(-0.10, -0.22, 0.50)
+		_look = Vector3(-1, 0.05, -0.25).normalized()
+		_prone = 0.0
+		_follow(pose, 1.0, dt)
+		_solve(_o, _look, 0.0)
+		_draw_leash(false)
+		return
 	var standing := sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR] or (sim.mode == BoardSim.Mode.DONE and sim.ride_time > 0.0 and _done_t < 0.7)
 	if standing:
 		pose = _stand_pose(sim)
@@ -182,6 +228,8 @@ func _pose(sim: BoardSim, dt: float) -> void:
 		look = Vector3(0, 0.03, -1).rotated(Vector3.UP, 0.55 * sin(_t * 0.37) * smoothstep(0.1, 0.7, absf(sin(_t * 0.23))))
 	_prone = lerpf(_prone, prone, 1.0 - exp(-14.0 * dt))
 	_look = _look.lerp(look.normalized(), 1.0 - exp(-7.0 * dt)).normalized()
+	if not standing:
+		pose[0] += Vector3(0, CAST[who]["round"], 0)
 	_follow(pose, stiff, dt)
 	_solve(_o, _look, _prone)
 	_draw_leash(false)
@@ -214,19 +262,24 @@ func _watch(sim: BoardSim, dt: float) -> void:
 	if sim.mode == BoardSim.Mode.WAIT and _last_mode != BoardSim.Mode.WAIT:
 		_was_prone = false
 	_last_mode = sim.mode
+	_lean = lerpf(_lean, sim.lean if sim.mode == BoardSim.Mode.RIDE else 0.0, 1.0 - exp(-12.0 * dt))
 	# Positive = turning right, up the face. Shoulders and eyes go first, the board follows.
 	_lead = lerpf(_lead, clampf(-sim.yaw_rate * 0.36, -1.0, 1.0), 1.0 - exp(-11.0 * dt))
 
 
-func _stand_pose(sim: BoardSim) -> Array:
-	var w := sim.weight
-	var tuck := maxf(w, 0.0)
+func _stand_pose(sim: BoardSim, stand_tall := -1.0) -> Array:
+	var w := sim.weight if stand_tall < 0.0 else 0.0
+	var tuck := maxf(w, 0.0) * 0.8
 	var c := clampf(maxf(sim.crouch, 0.86 * tuck) + 0.10 * maxf(0.0, sim.load_g - 1.4) + 0.65 * _squash - 0.55 * _ext, 0.0, 1.05)
+	if stand_tall >= 0.0:
+		c = stand_tall
 	var sway := Vector3(sin(_t * 1.9), sin(_t * 2.7 + 1.0), sin(_t * 1.3 + 2.0)) * 0.018
 	var l := _lead
 	# Right foot forward, chest open to the beach. Hips drop inside the turn, chest winds into it.
-	var hip := Vector3(0.12 * c + 0.10 * l, lerpf(0.95, 0.47, c) + 0.10 * _ext, 0.05 - w * 0.13) + sway * 0.6
-	var up := Vector3(-0.32 * c - 0.05 + 0.20 * l, 1.0, -0.10 - 0.95 * tuck + 0.16 * maxf(-w, 0.0)).normalized()
+	var hip := Vector3(0.12 * c + 0.10 * l, lerpf(0.95, 0.47, c) + 0.10 * _ext, 0.05 - w * 0.19) + sway * 0.6
+	# Your right thumb: hips and shoulders go out over that rail.
+	hip.x += 0.13 * _lean
+	var up := Vector3(-0.32 * c - 0.05 + 0.20 * l + 0.24 * _lean, 1.0, -0.10 - 0.95 * tuck + 0.16 * maxf(-w, 0.0)).normalized()
 	var face := Vector3(-1, 0.05 - 0.15 * c, -0.35 - 0.25 * tuck).rotated(Vector3.UP, -0.75 * l).normalized()
 	var ch := hip + up * 0.45
 	var hf := ch + Vector3(-0.26, -0.12 - 0.12 * c, -0.44)
@@ -526,6 +579,8 @@ func _solve(o: Array, look: Vector3, prone: float, limp := 0.0) -> void:
 		var local: Transform3D = g[n] if pn == "" else g[pn].affine_inverse() * g[n]
 		_sk.set_bone_pose_position(_id[n], local.origin)
 		_sk.set_bone_pose_rotation(_id[n], local.basis.get_rotation_quaternion())
+	if who == "chomp":
+		_pose_tail(g, hips, prone, limp)
 
 
 ## Two-bone reach: hip-knee-ankle or shoulder-elbow-wrist.
@@ -563,90 +618,57 @@ static func _frame(up: Vector3, face: Vector3) -> Basis:
 	return Basis(u.cross(f), u, f)
 
 
-func _load_body() -> void:
+func _load_rig() -> void:
 	var root: Node3D = load("res://assets/surfer.fbx").instantiate()
 	add_child(root)
 	for c in root.find_children("*", "AnimationPlayer", true, false):
 		c.queue_free()
 	_sk = root.find_children("*", "Skeleton3D", true, false)[0]
+	# The file's own mannequin only lends us its skeleton.
+	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
+		mi.free()
 	for n in _ORDER:
 		_id[n] = _sk.find_bone("mixamorig_" + n)
 		_gr[n] = _sk.get_bone_global_rest(_id[n])
 		_lr[n] = _sk.get_bone_rest(_id[n])
-	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
-		var arr := mi.mesh.surface_get_arrays(0)
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var cols := PackedColorArray()
-		cols.resize(v.size())
-		for i in v.size():
-			cols[i] = _suit_color(v[i])
-		arr[Mesh.ARRAY_COLOR] = cols
-		var m := ArrayMesh.new()
-		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		mi.mesh = m
-		var mat := StandardMaterial3D.new()
-		mat.vertex_color_use_as_albedo = true
-		mat.vertex_color_is_srgb = true
-		mat.roughness = 0.5
-		mat.rim_enabled = true
-		mat.rim = 0.35
-		mi.material_override = mat
-	var at := BoneAttachment3D.new()
-	at.bone_name = "mixamorig_Head"
-	_sk.add_child(at)
-	var inv: Transform3D = _gr["Head"].affine_inverse()
-	var hair := _mat(Color(0.86, 0.68, 0.34), 0.75)
-	# [centre, half-size, rotation]: a mop, a swept fringe, then shaggy locks round the sides and back.
-	var clumps := [
-		[Vector3(0, 1.790, -0.012), Vector3(0.100, 0.046, 0.108), Vector3(-0.1, 0, 0)],
-		[Vector3(0.045, 1.785, 0.070), Vector3(0.058, 0.024, 0.044), Vector3(0.5, 0.3, -0.5)],
-		[Vector3(-0.030, 1.800, 0.066), Vector3(0.062, 0.022, 0.046), Vector3(0.35, -0.4, 0.4)],
-		[Vector3(0.0, 1.828, -0.030), Vector3(0.050, 0.026, 0.070), Vector3(-0.3, 0.5, 0.2)]]
-	for i in 11:
-		var an := lerpf(-1.95, 1.95, i / 10.0) # 0 = straight back
-		var len := 0.066 + 0.030 * cos(an * 0.5) + 0.012 * sin(i * 2.7)
-		clumps.append([Vector3(sin(an) * 0.094, 1.728 - 0.030 * cos(an * 0.5), -0.004 - cos(an) * 0.092),
-			Vector3(0.026, len, 0.020), Vector3(-0.25 * cos(an) + 0.1 * sin(i * 1.9), 0, 0.32 * sin(an))])
-	var dark := _mat(Color(0.07, 0.05, 0.05), 0.3)
-	var white := _mat(Color(0.95, 0.95, 0.93), 0.5)
-	var lips := _mat(Color(0.62, 0.36, 0.30), 0.7)
-	# Eyes, brows, a stripe of zinc, a grin.
-	var bits := [
-		[Vector3(0.036, 1.712, 0.106), Vector3(0.019, 0.013, 0.011), white], [Vector3(-0.036, 1.712, 0.106), Vector3(0.019, 0.013, 0.011), white],
-		[Vector3(0.035, 1.711, 0.114), Vector3(0.009, 0.010, 0.006), dark], [Vector3(-0.035, 1.711, 0.114), Vector3(0.009, 0.010, 0.006), dark],
-		[Vector3(0.038, 1.736, 0.102), Vector3(0.024, 0.006, 0.010), hair], [Vector3(-0.038, 1.736, 0.102), Vector3(0.024, 0.006, 0.010), hair],
-		[Vector3(0, 1.690, 0.119), Vector3(0.036, 0.008, 0.009), white], [Vector3(0, 1.655, 0.120), Vector3(0.027, 0.007, 0.007), lips]]
-	var sp := SphereMesh.new()
-	sp.radius = 1.0
-	sp.height = 2.0
-	sp.radial_segments = 12
-	sp.rings = 6
-	for c in clumps:
-		var mi := MeshInstance3D.new()
-		mi.mesh = sp
-		mi.material_override = hair
-		mi.transform = inv * Transform3D(Basis.from_euler(c[2]) * Basis.from_scale(c[1]), c[0])
-		at.add_child(mi)
-	for c in bits:
-		var mi := MeshInstance3D.new()
-		mi.mesh = sp
-		mi.material_override = c[2]
-		mi.transform = inv * Transform3D(Basis.from_scale(c[1]), c[0])
-		at.add_child(mi)
+	for i in TAIL.size():
+		var b := _sk.add_bone("Tail%d" % i)
+		_sk.set_bone_parent(b, _id["Hips"] if i == 0 else _tail_id[i - 1])
+		var here := Transform3D(Basis.IDENTITY, TAIL[i])
+		var up: Transform3D = _gr["Hips"] if i == 0 else Transform3D(Basis.IDENTITY, TAIL[i - 1])
+		_sk.set_bone_rest(b, up.affine_inverse() * here)
+		_tail_id.append(b)
+	_sk.reset_bone_poses()
+	_body = MeshInstance3D.new()
+	_sk.add_child(_body)
+	_body.skin = _sk.create_skin_from_rest_transforms()
+	_body.skeleton = NodePath("..")
 
 
-## Black steamer with orange shoulders and a teal stripe; hands, feet and face bare.
-static func _suit_color(v: Vector3) -> Color:
-	var ax := absf(v.x)
-	if v.y > 1.52 and ax < 0.2:
-		return Color(0.90, 0.64, 0.46)
-	if ax > 0.68 or v.y < 0.10:
-		return Color(0.90, 0.64, 0.46)
-	if v.y > 1.33 and ax < 0.40:
-		return Color(0.95, 0.42, 0.14)
-	if v.y > 1.295 and v.y <= 1.33 and ax < 0.22:
-		return Color(0.10, 0.62, 0.62)
-	return Color(0.055, 0.07, 0.10)
+## The tail trails off the back of the board, each joint lagging the one before it.
+func _pose_tail(g: Dictionary, hips: Basis, prone: float, limp: float) -> void:
+	var back := -hips.z
+	back.y = 0.0
+	var d := (back * (0.55 * (1.0 - prone)) + Vector3(0.10 * prone, 0.04, 0.95)).normalized().lerp(-hips.y, limp * 0.4)
+	var at: Vector3 = g["Hips"] * ((_gr["Hips"] as Transform3D).affine_inverse() * TAIL[0])
+	var prev: Transform3D = g["Hips"]
+	var sway := 0.05 + 0.10 * absf(_lead) + 0.22 * limp
+	for i in TAIL.size():
+		d = d.rotated(Vector3.UP, sway * sin(_t * (2.3 + 5.0 * limp) - i * 0.75) + 0.16 * _lead)
+		# Curls up a little at the end, and never through the deck.
+		d.y += 0.05 * i * (1.0 - limp)
+		var floor_y := 0.16 - 0.012 * i
+		if limp < 0.5:
+			d.y = maxf(d.y, (floor_y - at.y) / 0.18)
+			d.y = minf(d.y, 0.9)
+		d = d.normalized()
+		_tail_dir[i] = _tail_dir[i].lerp(d, 1.0 - exp(-(15.0 - 2.2 * i) * _dt)).normalized()
+		var now := Transform3D(Basis.looking_at(_tail_dir[i], hips.y if absf(hips.y.dot(_tail_dir[i])) < 0.97 else Vector3.UP), at)
+		var local := prev.affine_inverse() * now
+		_sk.set_bone_pose_position(_tail_id[i], local.origin)
+		_sk.set_bone_pose_rotation(_tail_id[i], local.basis.get_rotation_quaternion())
+		prev = now
+		at += _tail_dir[i] * 0.18
 
 
 func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt: float) -> void:
@@ -719,6 +741,8 @@ func _particles(n: int, life: float, size: float, soft: bool) -> CPUParticles3D:
 	m.size = Vector2(size, size) * 2.0
 	var mat := StandardMaterial3D.new()
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	# Without this, sizes are ignored and unborn particles (size zero) draw as a black clump.
+	mat.billboard_keep_scale = true
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.albedo_texture = SprayView._puff() if soft else _dot()
 	mat.vertex_color_use_as_albedo = true
@@ -789,7 +813,7 @@ func _mat(c: Color, rough: float) -> StandardMaterial3D:
 	return m
 
 
-func _board_mesh() -> ArrayMesh:
+func _board_mesh(nose: Color, pad: Color) -> ArrayMesh:
 	# 6'0 shortboard: outline, rocker, foiled thickness.
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -808,9 +832,9 @@ func _board_mesh() -> ArrayMesh:
 		var b: Array = rows[i + 1]
 		var c := Color(0.96, 0.96, 0.93)
 		if i < 7:
-			c = Color(0.95, 0.42, 0.16)
+			c = nose
 		if i >= 21 and i < 26:
-			c = Color(0.12, 0.13, 0.15)
+			c = pad
 		for top in [1.0, -1.0]:
 			for k in 4:
 				var x0 := -1.0 + k * 0.5

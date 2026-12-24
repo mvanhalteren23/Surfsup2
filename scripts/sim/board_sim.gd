@@ -37,6 +37,9 @@ var stick := Vector2.ZERO
 ## + = lean in and drive for speed. - = crouch over the tail: tightens turns and loads the board like a
 ## spring. Let go and it pops. Held while going straight, it stalls you (that's how you wait for the tube).
 var weight := 0.0
+## Which rail you stand on: + = into the wave, - = out toward the beach. Leaning with a turn makes it
+## tighter, faster and steadier. Leaning against it tips you off.
+var lean := 0.0
 var paddling := false
 
 # --- state ---
@@ -73,8 +76,11 @@ var drift := Vector2.ZERO
 var tumble := 0.0
 ## > 0 just after the lip clipped you. A second hit in that time takes you out.
 var clip_t := 0.0
-## 1 = solid on your feet, 0 = you're off. Only steering keeps it up; standing still loses it.
+## 1 = solid on your feet, 0 = you're off. Standing still loses it, and so does leaning the wrong way.
 var balance := 1.0
+## Where the turn wants your weight (-1..1, like `lean`), and how well you're matching it (-1..1).
+var lean_want := 0.0
+var lean_match := 0.0
 
 # --- ride log ---
 var ride_time := 0.0
@@ -100,7 +106,7 @@ var _real_air := false
 var _load_t := 0.0
 var _stroke_t := 1.0
 var _dive_t := 0.0
-var _still_ref := Vector2.ZERO
+var _still_ref := Vector4.ZERO
 var _still_t := 0.0
 var _spin_armed := false
 
@@ -160,7 +166,8 @@ func stroke(tapped: bool) -> void:
 	paddle_power = minf(1.0, paddle_power + (0.21 if tapped else 0.15) * good)
 	# Arms top out at about 3.5 m/s over the reef; the wave has to do the rest.
 	var over_reef := vel.x + wave.speed
-	vel += fwd * minf(0.9 * good, maxf(0.0, 3.6 - over_reef))
+	# Chest forward planes sooner.
+	vel += fwd * minf(0.9 * good, maxf(0.0, 3.6 + 0.5 * weight - over_reef))
 	events.append(["stroke", good])
 
 
@@ -206,7 +213,10 @@ func _reset_log() -> void:
 	clean_airs = 0
 	clip_t = 0.0
 	balance = 1.0
-	_still_ref = Vector2.ZERO
+	_still_ref = Vector4.ZERO
+	lean = 0.0
+	lean_want = 0.0
+	lean_match = 0.0
 	_still_t = 0.0
 	turns = 0
 	distance = 0.0
@@ -230,6 +240,8 @@ func _reset_log() -> void:
 func try_popup() -> bool:
 	if mode != Mode.PRONE:
 		return false
+	# Nose heavy on a steep drop: you stand up already tipping.
+	balance = clampf(1.0 - 0.7 * maxf(weight, 0.0) * smoothstep(0.15, 0.6, steepness()), 0.3, 1.0)
 	mode = Mode.RIDE
 	mode_time = 0.0
 	popup_t = 0.0
@@ -394,7 +406,7 @@ func _substep(dt: float) -> void:
 	# Rail and fins resist sideways flow until they let go.
 	var k := fin_k * (0.35 if prone else 1.0) / mass
 	var side_acc := -k * spd * vs
-	var cap := grip_g * G * clampf(0.55 + 0.45 * load_g, 0.4, 1.6) * lerpf(1.0, 0.55, foam)
+	var cap := grip_g * G * clampf(0.55 + 0.45 * load_g, 0.4, 1.6) * lerpf(1.0, 0.55, foam) * (1.0 + 0.22 * maxf(lean_match, 0.0))
 	sliding = absf(side_acc) > cap and spd > 3.0
 	side_acc = clampf(side_acc, -cap, cap)
 	side_acc = clampf(side_acc, -absf(vs) / dt, absf(vs) / dt)
@@ -404,7 +416,7 @@ func _substep(dt: float) -> void:
 	# Drag. Weight back sinks the tail and brakes; below planing speed the board ploughs.
 	var area := drag_area
 	if prone:
-		area *= 1.5
+		area *= 1.5 * (1.0 - 0.3 * weight)
 	elif weight > 0.0:
 		area *= 1.0 - 0.45 * weight
 	else:
@@ -419,10 +431,10 @@ func _substep(dt: float) -> void:
 		# The wave takes hold of a board that is already moving, and slides under one that isn't.
 		var lift_on := smoothstep(0.16, 0.50, height_frac()) * (1.0 - smoothstep(0.90, 1.0, height_frac()))
 		if pos.x > 0.0 and vel.x < 2.5:
-			acc.x += (3.0 + 9.0 * assist) * lift_on * smoothstep(0.30, 0.75, paddle_power)
+			acc.x += (3.0 + 9.0 * assist) * lift_on * smoothstep(0.30, 0.75, paddle_power + 0.15 * weight)
 	elif not prone and spd > 3.0:
 		# Pushing through a loaded rail turns leg strength into speed: good turns pay, coasting doesn't.
-		acc += fwd * drive * clampf(absf(side_g) - 0.75, 0.0, 1.6)
+		acc += fwd * drive * clampf(absf(side_g) - 0.75, 0.0, 1.6) * (1.0 + 0.5 * lean_match)
 		# The pocket carries you along with it when a big turn leaves you a little deep.
 		acc.z += 3.0 * assist * smoothstep(-0.9, 0.4, tau) * smoothstep(wave.peel_at(pos.z) + 1.0, wave.peel_at(pos.z) - 4.0, vel.z) * (1.0 - foam) * (0.25 if weight < -0.3 and absf(stick.x) < 0.3 else 1.0)
 		# Coming out of a cutback: legs drive you back the way you want to go.
@@ -494,7 +506,12 @@ func _steer(dt: float, w: Vector3, spd: float, vf: float, prone: bool) -> void:
 	if prone:
 		radius = 1.0
 	var max_rate := clampf(maxf(vf, 3.5) / radius, 0.0, 7.0)
-	var want_bank := clampf(err * 3.4 - yaw_rate * 0.08, -1.0, 1.0)
+	if not prone:
+		# Climbing turns are negative bank. Weight on that rail helps it bite; on the other one it washes out.
+		lean_want = lerpf(lean_want, clampf(-bank * 1.2, -1.0, 1.0), minf(1.0, 14.0 * dt))
+		lean_match = clampf(lean * lean_want * 1.3, -1.0, 1.0)
+		max_rate *= (1.0 + (0.34 if lean_match > 0.0 else 0.30) * lean_match) * lerpf(0.8, 1.0, smoothstep(0.0, 0.6, balance))
+	var want_bank := clampf(err * 3.4 - yaw_rate * 0.08 - (0.0 if prone else lean * 0.30), -1.0, 1.0)
 	bank = move_toward(bank, want_bank, 13.0 * dt)
 	yaw_rate = bank * max_rate
 	fwd = fwd.rotated(normal, yaw_rate * dt)
@@ -509,7 +526,7 @@ func _launch() -> void:
 	_spin_armed = false
 	if vel.y > 1.4 and height_frac() > 0.7:
 		# The lip soaks up most of the climb. A big air takes a big run-up.
-		vel.y = minf(vel.y * 0.66, 6.2)
+		vel.y = minf(vel.y * 0.58, 5.3)
 		# The pitching lip kicks the board out in front of the wave, so the arc comes down on the face.
 		var hang := 2.0 * vel.y / G + 0.25
 		var land_x := wave.height_at(pos.z) * 0.42
@@ -650,19 +667,29 @@ func _after_step(dt: float) -> void:
 		_finish("channel")
 
 
-## Surfing is constant correction. Let go of the stick, or freeze it in one place, and you start to
+## Surfing is constant correction. Let go of both sticks, or freeze them in one place, and you start to
 ## wobble and then fall. Any real movement of the stick steadies you again.
 func _update_balance(dt: float) -> void:
 	if mode != Mode.RIDE or popup_t < 1.0:
 		return
-	if stick.distance_to(_still_ref) > 0.35:
-		_still_ref = stick
+	var now := Vector4(stick.x, stick.y, lean, weight)
+	if now.distance_to(_still_ref) > 0.35:
+		_still_ref = now
 		_still_t = 0.0
 	_still_t += dt
-	var hands_off := stick.length() < 0.1
+	var hands_off := now.length() < 0.1
 	var grace := 0.5 if hands_off else (3.0 if in_tube else 1.8)
 	if _still_t < grace:
-		balance = minf(1.0, balance + 1.6 * dt)
+		# A hard turn pulls you off your feet unless your weight goes with it.
+		var hard := absf(lean_want) * smoothstep(0.6, 2.0, absf(side_g))
+		var ease := lerpf(1.35, 0.75, assist)
+		var d := 0.45 + 1.3 * maxf(lean_match, 0.0) - ease * (2.6 * hard * (1.0 - clampf(lean_match * 1.6, 0.0, 1.0)) + 1.5 * maxf(-lean_match, 0.0))
+		if d < 0.0 and absf(lean) < 0.15:
+			# Not using your weight makes you wobbly and slow to turn. It doesn't throw you off by itself.
+			d = d * smoothstep(0.35, 0.55, balance)
+		balance = clampf(balance + d * dt, 0.0, 1.0)
+		if balance <= 0.0:
+			wipe("LEANED THE WRONG WAY")
 		return
 	balance -= dt / (lerpf(1.3, 2.2, assist) if hands_off else lerpf(2.2, 4.0, assist))
 	if balance <= 0.0:
@@ -681,7 +708,8 @@ func _update_charge(dt: float) -> void:
 		if mode == Mode.RIDE:
 			# Best when you let go coming out of a turn; still worth something flat.
 			var timing := lerpf(0.55, 1.0, smoothstep(0.4, 1.4, absf(side_g)))
-			vel += fwd * pop_power * charge * timing
+			# Stepping onto the front foot as you let go is a real pump.
+			vel += fwd * pop_power * charge * timing * (1.0 + 0.35 * maxf(weight, 0.0))
 			if height_frac() > 0.62 and vel.y > 0.5:
 				vel += Vector3.UP * 1.3 * charge
 			events.append(["pop", charge * timing])

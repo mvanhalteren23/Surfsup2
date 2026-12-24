@@ -8,11 +8,15 @@ Stages 1 to 3 are in: riding physics, look and sound, and free surf with sets, s
 1. **Lineup.** You sit out the back facing the horizon. Left thumb paddles you around. The orange ring marks where the next wave peaks. DIVE under anything that breaks in front of you.
 2. **GO** spins you round for a wave. Tap **PADDLE** in rhythm to fill the ring; if it isn't full when the wave lifts you, it rolls under.
 3. **STAND UP** when it glows. Sitting deeper (closer to the peak) means a steeper, faster drop.
-4. **One joystick**, wherever your thumb lands: up = climb, down = drop, left = race ahead, right = slow down (stall for a tube, or cut back if you're far ahead).
-5. Keep carving. Down then up builds speed. Stop steering and you lose your balance and fall. In the air, hold down to land it, left/right to spin.
+4. **Left thumb steers**: up = climb, down = drop, left = race ahead, right = slow down (stall for a tube, or cut back if you're far ahead).
+5. **Right thumb moves your weight**: left = front foot (speed), right = back foot (tight turns, loads the board), up = lean into the wave, down = lean out. Lean the same way you steer and turns are tighter, faster and steadier; the faint ring shows where the turn wants you. Lean the wrong way and you fall.
+6. To pump: back foot as you drop, front foot as you climb. The coloured rim is your balance. Freeze or let go and it runs out. In the air, hold down to land, left/right to spin.
+7. While paddling, slide your thumb left on PADDLE to lean forward and catch the wave sooner. Come back to the middle before a steep drop.
+
+Surfers: **Kai**, **Dot** the hen and **Chomp** the crocodile. They all ride the same.
 
 **SURF** changes the break, swell, tide, wind and time of day. **TUNE** has live feel sliders.
-Keyboard: WASD or arrows.
+Keyboard: WASD steers, arrows move your weight.
 
 ## Commands
 ```
@@ -22,6 +26,8 @@ godot --headless --script tools/touch_test.gd        # plays the real game with 
 godot --headless --script tools/takeoff_test.gd      # catching waves from good and bad spots
 godot --headless --script tools/soak.gd              # full game loop with a bot; also checks limbs and frame cost
 xvfb-run godot --rendering-method mobile --script tools/anim_strip.gd -- build/anim   # film every move up close
+xvfb-run godot --rendering-method mobile --script tools/lookbook.gd -- build/look     # menu and turntable of every character
+python3 tools/make_characters.py ...                 # resculpt the characters (steps are at the top of the file)
 python3 tools/make_sounds.py                         # rebuild every sound
 bash tools/build_apk.sh                              # signed APK (needs tools/debug.keystore, not in git)
 ```

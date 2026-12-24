@@ -23,6 +23,7 @@ func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(out)
 	g = load("res://main.tscn").instantiate(); root.add_child(g)
 	root.add_child(cam); cam.fov = 34
+	if a.size() > 2: g.hud.picks["who"] = a[2]
 	moves = {
 		"1_sit": [func(): sit(), func(s): s.stick = Vector2.ZERO, 30, 24],
 		"2_paddle": [func(): sit(); g.sim.go(), func(s): if s._stroke_t > 0.42: s.stroke(true), 70, 7],
@@ -54,6 +55,7 @@ func _process(_d: float) -> bool:
 	n += 1
 	if n < 25: return false
 	if n == 25:
+		if OS.get_cmdline_user_args().size() > 2: g.rider.set_character(OS.get_cmdline_user_args()[2])
 		g.set_process(false); g.hud.visible = false; g.touch.visible = false; g._marker.visible = false
 		for m in moves:
 			if only == "" or only in m: for i in FR: queue.append([m, i])

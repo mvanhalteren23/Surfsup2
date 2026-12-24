@@ -68,6 +68,7 @@ func _ready() -> void:
 	hud.thumb.connect(_on_thumb)
 	hud.setting_changed.connect(_on_setting)
 	hud.menu_opened.connect(func(): touch.release())
+	hud.picked.connect(func(): rider.set_character(hud.picks["who"]))
 	touch.zones = hud.thumb_zones()
 	touch.tapped.connect(func(): if sim.is_wave_carrying(): sim.try_popup())
 	_load()
@@ -79,6 +80,7 @@ func _ready() -> void:
 
 
 func start_session(p: Dictionary) -> void:
+	rider.set_character(p.get("who", rider.who))
 	var seed_v := int(Time.get_unix_time_from_system()) % 100000
 	lineup.start(p["break"], p["size"], p["tide"], p["wind"], p["hour"], seed_v)
 	_hour = p["hour"]
@@ -149,12 +151,13 @@ func tick() -> void:
 		autopilot.call(sim)
 	else:
 		if sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]:
-			RideControl.apply(sim, touch.stick)
+			RideControl.apply(sim, touch.stick, touch.weigh)
 		elif sim.mode == BoardSim.Mode.WAIT:
 			# Same view, same stick: up = out to sea, left = down the line.
 			sim.stick = Vector2(-touch.stick.y, -touch.stick.x)
 		else:
 			sim.stick = Vector2(0.0, -touch.stick.x)
+			sim.weight = -touch.weigh.x
 		sim.paddling = _paddle_btn
 	lineup.advance(TICK)
 	sim.step(TICK)
@@ -177,7 +180,14 @@ func _hand_over() -> void:
 
 func render(t: float, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 	wave_view.sync(t, p)
-	rider.sync(sim, p, f, n, dt)
+	# In the menu, away from the action, your surfer stands up to be looked at.
+	var show_off: bool = hud._menu.visible and sim.mode == BoardSim.Mode.WAIT
+	if rider.showcase != show_off:
+		rider.showcase = show_off
+		rider._snap = true
+		cam.reset()
+	cam.showcase = show_off
+	rider.sync(sim, p, f, n, get_process_delta_time() if show_off else dt)
 	var cx := lineup.crest_x()
 	shore.sync(cx)
 	spray.sync(lineup.wave, lineup.wave.break_z())
@@ -278,6 +288,10 @@ func _guide(dt: float) -> void:
 	hud.sync(sim, dt)
 	touch.charge = sim.charge
 	touch.show_stick = playing
+	touch.dual = playing and sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]
+	touch.balance = sim.balance
+	touch.ideal = sim.lean_want
+	touch.ideal_a = lerpf(touch.ideal_a, smoothstep(0.2, 0.6, absf(sim.lean_want)) if sim.mode == BoardSim.Mode.RIDE else 0.0, minf(1.0, 10.0 * dt))
 	if not playing:
 		hud.thumbs([])
 		hud.hint("")
@@ -294,27 +308,27 @@ func _guide(dt: float) -> void:
 			if ready:
 				hud.hint("It has you. STAND UP!")
 			elif sim.paddle_power < 0.7:
-				hud.hint("Tap PADDLE in rhythm to fill the ring")
+				hud.hint("Tap PADDLE in rhythm. Slide it left to lean in")
 			else:
 				hud.hint("Good. Keep it full until the wave lifts you")
 		BoardSim.Mode.RIDE:
 			hud.thumbs([])
-			if sim.balance < 0.75:
-				hud.hint("Keep moving! You're losing your balance")
-				if sim.balance < 0.5 and Engine.get_process_frames() % 12 == 0:
+			if sim.balance < 0.32 or sim._still_t > 1.6:
+				hud.hint("Lean with the turn!" if sim.lean_match < -0.15 else "Losing your balance! Keep moving")
+				if sim.balance < 0.3 and Engine.get_process_frames() % 12 == 0:
 					_buzz(15)
 			elif sim.foam_meter > 0.25:
-				hud.hint("Whitewater! Push left and race ahead")
+				hud.hint("Whitewater! Steer left, front foot")
 			elif sim.tau > 0.3 and not sim.in_tube and lineup.wave.hollow_at(sim.pos.z) > 0.25:
 				hud.hint("Lip's throwing. Stay low")
 			elif not sim.in_tube and sim.tau > -2.4 and lineup.wave.hollow_at(sim.pos.z + 9.0) > 0.7:
-				hud.hint("Tube ahead! Pull right to slow down")
+				hud.hint("Tube ahead! Steer right, back foot")
 			elif sim.tau < -5.0 and sim.ride_time > 2.5:
-				hud.hint("Too far ahead. Pull right to cut back")
+				hud.hint("Too far ahead. Steer right to cut back")
 			elif _coached <= 3 and sim.ride_time < 4.0:
-				hud.hint("Up to climb, down to drop. Keep carving!")
+				hud.hint("Left thumb steers. Right thumb leans")
 			elif _coached <= 3 and sim.ride_time < 9.0:
-				hud.hint("Down then up builds speed")
+				hud.hint("Drop on your back foot, climb on your front")
 			else:
 				hud.hint("")
 		BoardSim.Mode.AIR:

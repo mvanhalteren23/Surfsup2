@@ -4,6 +4,8 @@ extends Camera3D
 ## from the lineup to the kick-out. While riding it follows along the wave but only partly up and down,
 ## so you see yourself climb and drop. In the tube it drops in low behind you.
 
+## Menu: close up on the surfer, who stands clear of the panel on the right.
+var showcase := false
 var _look := Vector3.ZERO
 var _ready_once := false
 var _tube := 0.0
@@ -22,6 +24,18 @@ func kick(a: float) -> void:
 
 func sync(sim: BoardSim, p: Vector3, dt: float) -> void:
 	_t += dt
+	if showcase:
+		h_offset = 0.0
+		v_offset = 0.0
+		fov = 34.0
+		var side := sim.fwd.cross(Vector3.UP).normalized()
+		position = p - side * 5.2 + sim.fwd * 1.5 + Vector3.UP * 1.45
+		look_at(p + Vector3.UP * 0.92, Vector3.UP)
+		# Slide the picture so the surfer sits in the free third of the screen.
+		var vs := get_viewport().get_visible_rect().size
+		var want_px := (856.0 + vs.x) * 0.5 - vs.x * 0.5
+		h_offset = -want_px / vs.y * 2.0 * tan(deg_to_rad(17.0)) * position.distance_to(p + Vector3.UP * 0.92)
+		return
 	var h := sim.wave.height_at(p.z)
 	var off := Vector3(9.4, 2.2, -4.6)
 	var look := Vector3(-1.0, 0.3, 1.7)

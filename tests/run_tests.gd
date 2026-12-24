@@ -6,20 +6,28 @@ var _g: Node
 var _frame := 0
 func press(i: int, on: bool, p: Vector2) -> void:
 	var e := InputEventScreenTouch.new(); e.index = i; e.pressed = on; e.position = p; root.push_input(e, true)
-## Rides in the real game with one thumb. Returns how much of the face was used, distance and time.
-func thumb(at: Vector2, secs: float, dir: Callable) -> Dictionary:
+func drag(i: int, p: Vector2) -> void:
+	var e := InputEventScreenDrag.new(); e.index = i; e.position = p; root.push_input(e, true)
+## Rides in the real game with real thumbs. dir(t) = left thumb, body(t) = right thumb (null = not on the screen).
+func thumb(secs: float, dir: Callable, body := Callable()) -> Dictionary:
 	_g.hud.show_menu(false); _g.start_session(_g.hud.picks); _g.lineup.start("REEF", 1.0, 0.5, -0.3, 8, 5); _g._sit_at_peak()
 	var w: Wave = _g.lineup.wave
 	_g.lineup.advance(w._reef(w.t_break, w.shift + 20.0) - 0.8 - w.time)
 	_g.sim.start_riding(w.shift + 20.0, 0.5, 8.0)
+	_g._guide(DT)
+	var at := Vector2(200, 450); var rt := Vector2(1000, 450)
 	press(0, true, at)
-	var lo := 9.0; var hi := -9.0; var t := 0.0
+	if body.is_valid(): press(1, true, rt)
+	var lo := 9.0; var hi := -9.0; var t := 0.0; var bal := 0.0; var n := 0; var match_sum := 0.0
 	while t < secs and _g.sim.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]:
-		var e := InputEventScreenDrag.new(); e.index = 0; e.position = at + dir.call(t) * 85.0; root.push_input(e, true)
-		_g.touch._process(DT); _g._process(DT); t += DT
+		drag(0, at + dir.call(t) * 85.0)
+		if body.is_valid(): drag(1, rt + body.call(t) * 85.0)
+		_g.touch._process(DT); _g._process(DT); t += DT; n += 1
+		bal += _g.sim.balance; match_sum += _g.sim.lean_match
 		if t > 0.8 and _g.sim.mode == BoardSim.Mode.RIDE: lo = minf(lo, _g.sim.height_frac()); hi = maxf(hi, _g.sim.height_frac())
 	press(0, false, at)
-	return {"used": hi - lo, "dist": _g.sim.distance, "secs": t}
+	if body.is_valid(): press(1, false, rt)
+	return {"used": hi - lo, "dist": _g.sim.distance, "secs": t, "balance": bal / maxi(n, 1), "match": match_sum / maxi(n, 1), "end": _g.sim.wipe_reason}
 func ok(c: bool, n: String) -> void:
 	print(("[PASS] " if c else "[FAIL] ") + n)
 	if not c: fails += 1
@@ -109,7 +117,7 @@ func _initialize() -> void:
 	run(air, 5.0, func(s, t):
 		if s.mode == BoardSim.Mode.AIR and t > 1.0: seen.a = true
 		s.weight = -1.0 if seen.a and s.mode == BoardSim.Mode.AIR else 0.0
-		s.stick = Vector2.ZERO if seen.a else (Vector2(-0.9, 0.5) if t < 0.7 else Vector2(0.95, 0.35)))
+		s.stick = (Vector2.ZERO if s.mode == BoardSim.Mode.AIR else Vector2(sin(t * 5.0) * 0.4, 0.7)) if seen.a else (Vector2(-0.9, 0.5) if t < 0.7 else Vector2(0.95, 0.35)))
 	ok(air.clean_airs >= 1, "loading for the landing counts as clean")
 	ok(air.airs >= 1 and air.mode == BoardSim.Mode.RIDE, "bottom turn, off the lip, land it and keep riding")
 	# Same inputs, same ride. Ghosts, dailies and leaderboards depend on this.
@@ -127,25 +135,44 @@ func _process(_d: float) -> bool:
 	# The real game, driven by real touch events. Everything above can pass while the joystick is dead
 	# (it was, for three releases), so nothing ships without this.
 	_frame += 1
+	if _frame > 6:
+		print("[FAIL] script error in the touch tests"); quit(1); return true
 	if _frame == 1:
 		_g = load("res://main.tscn").instantiate(); root.add_child(_g)
 		return false
 	if _frame < 4: return false
 	_g.set_process(false)
 	ok(_g.touch.size.x > 100.0 and _g.touch.size.y > 100.0, "the touch layer covers the screen (%s)" % _g.touch.size)
-	for start in [Vector2(200, 450), Vector2(1000, 450)]:
-		var r := thumb(start, 12.0, func(t): return Vector2(0, -1) if fmod(t, 1.4) >= 0.7 else Vector2(0, 1))
-		ok(r.used > 0.7, "thumb up/down from %s carves %.0f%% of the face" % [start, r.used * 100])
-	var left := thumb(Vector2(300, 450), 2.0, func(t): return Vector2(-1, 0.2 * sin(t * 6.0)))
-	var right := thumb(Vector2(300, 450), 2.0, func(t): return Vector2(1, 0.2 * sin(t * 6.0)))
-	ok(left.dist > right.dist + 4.0, "left races ahead, right slows down (%.0f m vs %.0f m in 2 s)" % [left.dist, right.dist])
-	var none := thumb(Vector2(300, 450), 12.0, func(_t): return Vector2.ZERO)
-	ok(none.secs < 5.0, "no steering: off the board after %.1f s" % none.secs)
+	var updown := func(t): return Vector2(0, -1) if fmod(t, 1.4) >= 0.7 else Vector2(0, 1)
+	var solo := thumb(10.0, updown)
+	ok(solo.used > 0.7, "left thumb alone carves %.0f%% of the face" % (solo.used * 100))
+	var both := thumb(10.0, updown, func(t): return updown.call(t) * 0.8)
+	ok(both.used > 0.7, "both thumbs together carve %.0f%% of the face" % (both.used * 100))
+	ok(both.balance > solo.balance + 0.1, "leaning with the turns keeps you steadier (balance %.2f vs %.2f)" % [both.balance, solo.balance])
+	var anti := thumb(10.0, updown, func(t): return -updown.call(t))
+	ok(anti.secs < 6.0 and anti.end == "LEANED THE WRONG WAY", "leaning against every turn drops you (%s after %.1f s)" % [anti.end, anti.secs])
+	var left := thumb(2.0, func(t): return Vector2(-1, 0.2 * sin(t * 6.0)))
+	var right := thumb(2.0, func(t): return Vector2(1, 0.2 * sin(t * 6.0)))
+	ok(left.dist > right.dist + 4.0, "steering left races ahead, right slows down (%.0f m vs %.0f m in 2 s)" % [left.dist, right.dist])
+	var wig := func(t): return Vector2(0, 0.45 * sin(t * 6.0))
+	var ff := thumb(2.5, wig, func(_t): return Vector2(-1, 0))
+	var bf := thumb(2.5, wig, func(_t): return Vector2(1, 0))
+	ok(ff.dist > bf.dist + 3.0, "front foot is faster than back foot (%.0f m vs %.0f m in 2.5 s)" % [ff.dist, bf.dist])
+	var none := thumb(12.0, func(_t): return Vector2.ZERO)
+	ok(none.secs < 5.0, "no input: off the board after %.1f s" % none.secs)
+	var frozen := thumb(20.0, func(_t): return Vector2(0, -0.5), func(_t): return Vector2(-0.5, 0))
+	ok(frozen.secs < 8.0, "both thumbs frozen: off after %.1f s" % frozen.secs)
 	# A button and the stick at the same time.
 	_g._sit_at_peak(); _g.sim.go(); _g._guide(0.016)
 	var pb: Control = _g.hud._btn["paddle"]
 	press(0, true, Vector2(200, 450)); press(1, true, pb.get_global_rect().get_center())
-	ok(_g._paddle_btn and _g.touch._id == 0, "one thumb steers while the other paddles")
+	ok(_g._paddle_btn and _g.touch.holding(0), "one thumb steers while the other paddles")
+	drag(1, pb.get_global_rect().get_center() + Vector2(-60, 0)); _g.tick()
+	ok(_g.sim.weight > 0.5, "sliding forward on PADDLE puts your weight forward (%.2f)" % _g.sim.weight)
+	# The thumb on STAND UP becomes the weight stick without lifting.
+	press(1, false, Vector2.ZERO); _g.sim.start_riding(30.0, 0.5, 8.0); _g.touch._zone_touch[1] = (func(_o): pass); _g.touch._zone_from[1] = Vector2(1100, 500); _g._guide(DT)
+	drag(1, Vector2(1100, 500)); drag(1, Vector2(1100, 430))
+	ok(_g.touch.weigh.y > 0.5, "the STAND UP thumb carries on as the weight stick")
 	print("%d failure(s)" % fails)
 	quit(1 if fails > 0 else 0)
 	return true

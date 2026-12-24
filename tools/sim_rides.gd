@@ -4,6 +4,9 @@ extends SceneTree
 ##   godot --headless --script tools/sim_rides.gd -- 60
 const DT := 1.0 / 60.0
 func _initialize() -> void:
+	for both in [false, true]: ride_all(both)
+	quit()
+func ride_all(both: bool) -> void:
 	var n := 60
 	if OS.get_cmdline_user_args().size() > 0: n = int(OS.get_cmdline_user_args()[0])
 	for id in Wave.BREAKS:
@@ -16,7 +19,7 @@ func _initialize() -> void:
 			var b := BoardSim.new(w); b.sit(sp.y + rng.randf_range(-6, 12), sp.x + rng.randf_range(-6, 6) - l.crest_x())
 			var tapt := 0.0
 			var style := rng.randf(); var tries := {}
-			var goal := Vector2.ZERO; var joy := Vector2.ZERO; var think := 0.0; var phase := 1.0
+			var goal := Vector2.ZERO; var joy := Vector2.ZERO; var body := Vector2.ZERO; var bgoal := Vector2.ZERO; var think := 0.0; var phase := 1.0
 			for i in 60 * 60:
 				l.advance(DT); think -= DT
 				if b.mode == BoardSim.Mode.WAIT:
@@ -36,9 +39,13 @@ func _initialize() -> void:
 						elif b.tau < -5.2: goal = Vector2(0.8, phase * 0.4)
 						elif style > 0.35 and w.hollow_at(b.pos.z + 6.0) > 0.7: goal = Vector2(0.85, 0.0); tries[int(b.pos.z / 80.0)] = 1
 						if b.mode == BoardSim.Mode.AIR: goal = Vector2(0, -1.0) if (r + b.airs) % 10 < 7 else Vector2.ZERO
+						# Right thumb follows the turn: same way up and down, back foot dropping, front foot climbing.
+						bgoal = Vector2(-0.7 if goal.x < -0.5 else (0.6 if goal.x > 0.5 else (0.55 if goal.y < -0.3 else -0.35)), goal.y * 0.8) + Vector2(rng.randf_range(-0.25, 0.25), rng.randf_range(-0.25, 0.25))
+						if b.mode == BoardSim.Mode.AIR: bgoal = Vector2(0.6, 0)
 						goal += Vector2(rng.randf_range(-0.25, 0.25), rng.randf_range(-0.25, 0.25))
 				joy = joy.lerp(goal.limit_length(1.0), 0.2)
-				if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy)
+				if both: body = body.lerp(bgoal.limit_length(1.0), 0.2)
+				if b.mode in [BoardSim.Mode.RIDE, BoardSim.Mode.AIR]: RideControl.apply(b, joy, body)
 				b.step(DT)
 				if b.mode >= BoardSim.Mode.WIPEOUT: break
 			var e := b.wipe_reason; attempts += tries.size(); clean += b.clean_airs
@@ -52,6 +59,5 @@ func _initialize() -> void:
 			ends[e] = ends.get(e, 0) + 1
 			if e != "missed": caught += 1
 			tot += b.ride_time; tube += b.tube_time; airs += b.airs; turns += b.turns; top = maxf(top, b.top_speed); dist += b.distance
-		print("%s  caught %d%% | ride %.1fs, %.0fm | turns %.1f/ride | airs landed %d of %d | tubes made %d of %d tries (%.1fs total) | clean airs %d | lip clips %d | top %.1f m/s" % [id, 100 * caught / n, tot / n, dist / n, float(turns) / n, airs, launches, tubes, attempts, tube, clean, clips, top])
+		print(("BOTH THUMBS  " if both else "LEFT ONLY    ") + "%s  caught %d%% | ride %.1fs, %.0fm | turns %.1f/ride | airs landed %d of %d | tubes made %d of %d tries (%.1fs total) | clean airs %d | lip clips %d | top %.1f m/s" % [id, 100 * caught / n, tot / n, dist / n, float(turns) / n, airs, launches, tubes, attempts, tube, clean, clips, top])
 		print("    ends ", ends)
-	quit()
