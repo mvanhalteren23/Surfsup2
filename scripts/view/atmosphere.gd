@@ -22,6 +22,7 @@ const EXPOSURE := 1.12
 
 ## 0..1, for the water and the ear.
 var rain := 0.0
+var mist := 0.0
 var strike_delay := 0.0
 var strike_power := 0.0
 var _weather := "clear"
@@ -37,6 +38,8 @@ var _sky := ShaderMaterial.new()
 var _env := Environment.new()
 var _sun := DirectionalLight3D.new()
 var fog_color := Color.WHITE
+## Colour of the light from the whole sky.
+var sky_light := Color.WHITE
 var foam_color := Color.WHITE
 
 
@@ -74,7 +77,8 @@ func setup() -> void:
 	_sun.directional_shadow_max_distance = 28.0
 	_sun.shadow_bias = 0.03
 	_sun.shadow_normal_bias = 0.6
-	_sun.shadow_blur = 1.4
+	# Soft edges, like a sun with some size to it.
+	_sun.shadow_blur = 2.0
 	add_child(_sun)
 	_build_rain()
 	_bolt.mesh = _bolt_mesh
@@ -138,8 +142,18 @@ func set_hour(hour: float, wave_view: WaveView, weather := "clear") -> void:
 	# What white water looks like in this light.
 	foam_color = (v[8] as Color).lerp(v[3], 0.45).lerp(Color.WHITE, 0.45)
 	fog_color = v[12]
+	sky_light = v[8]
 	_env.fog_light_color = v[12]
 	_env.fog_density = wx[5]
+	# Low mist: thick at first light and at dusk, burnt off by noon, whipped up by rain and storms.
+	var early := smoothstep(0.42, 0.12, v[6])
+	mist = {"clear": 0.0010 + 0.0095 * early, "rain": 0.0060, "fog": 0.0150, "storm": 0.0085}[weather]
+	_sky.set_shader_parameter("mist", clampf(mist * 75.0, 0.0, 0.9))
+	_sky.set_shader_parameter("haze_col", v[12])
+	wave_view.share_fx("fx_noise", preload("res://assets/tex/foam.png"))
+	wave_view.share_fx("fx_haze", v[12])
+	wave_view.share_fx("fx_haze_d", wx[5])
+	wave_view.share_fx("fx_mist", mist)
 	_env.fog_sky_affect = 0.75 if weather == "fog" else 0.0
 
 

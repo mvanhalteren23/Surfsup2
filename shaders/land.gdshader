@@ -1,10 +1,12 @@
 shader_type spatial;
 render_mode specular_disabled;
+#include "res://shaders/water_fx.gdshaderinc"
 // Sand, scrub, forest and rock, chosen by height and slope.
 uniform sampler2D noise_t : filter_linear_mipmap, repeat_enable;
 varying vec3 w;
 varying vec3 wn;
-void vertex() { w = VERTEX; wn = NORMAL; }
+varying vec3 ww;
+void vertex() { w = VERTEX; wn = NORMAL; ww = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	vec2 p = w.zx;
 	float a = texture(noise_t, p / 210.0).g;
@@ -21,6 +23,12 @@ void fragment() {
 	col = mix(col, rock, smoothstep(0.36, 0.52, slope + (c - 0.5) * 0.22) * smoothstep(9.0, 18.0, w.y));
 	ALBEDO = col;
 	ROUGHNESS = 1.0;
+	// Hollows between crowns, gullies and dunes get less sky.
+	AO = mix(0.55, 1.0, smoothstep(0.15, 0.75, c * 0.6 + a * 0.4));
+	FOG = fx_air(CAMERA_POSITION_WORLD, ww, 0.6);
 	// Crowns of trees stand proud of the hill.
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4((c - 0.5) * 0.9, 0.0, (b - 0.5) * 0.9, 0.0)).xyz * smoothstep(7.0, 12.0, w.y));
+	// Wind ripples in the sand, cracks in the rock.
+	vec4 d = texture(noise_t, p / 9.0) - 0.5;
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(d.a * 0.45, 0.0, d.b * 0.45, 0.0)).xyz * (1.0 - smoothstep(60.0, 400.0, length(VERTEX))));
 }

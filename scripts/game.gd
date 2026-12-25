@@ -17,6 +17,7 @@ var shore := ShoreView.new()
 var air := Atmosphere.new()
 var spray := SprayView.new()
 var cam := SurfCamera.new()
+var mirror := MirrorView.new()
 var hud := Hud.new()
 var touch := TouchInput.new()
 var sounds := Sounds.new()
@@ -59,6 +60,9 @@ func _ready() -> void:
 	wave_view.followers.append(rider._wake_mat)
 	add_child(shore)
 	shore.setup()
+	wave_view.fx.append_array([rider._wake_mat, rider._board_mat, rider._body_mat, shore.land_mat])
+	add_child(mirror)
+	mirror.setup(rider)
 	add_child(spray)
 	spray.setup()
 	add_child(_marker)
@@ -166,6 +170,8 @@ func _snap() -> Dictionary:
 func _process(dt: float) -> void:
 	if _guard.tick(dt):
 		get_viewport().scaling_3d_scale = _guard.scale
+		# The reflection is the first thing to go when a phone is struggling.
+		mirror.allowed = _guard.scale > 0.79
 	dt = minf(dt, 0.1)
 	var run := playing and not hud.is_paused()
 	var big := (sim.mode == BoardSim.Mode.AIR and sim._real_air) or (sim.mode == BoardSim.Mode.RIDE and sim.in_tube)
@@ -237,6 +243,8 @@ func render(t: float, p: Vector3, f: Vector3, n: Vector3, dt: float) -> void:
 	shore.sync(cx)
 	spray.sync(lineup.wave, lineup.wave.break_z())
 	cam.sync(sim, p, maxf(dt, 0.0001))
+	wave_view.set_board(p, f, n, sim.gap if sim.mode == BoardSim.Mode.AIR else 0.0)
+	mirror.sync(cam, sim, p, n, wave_view, air)
 	if air.sync(dt, cam):
 		# Far lightning takes a while to be heard.
 		sounds.thunder(air.strike_delay, air.strike_power)

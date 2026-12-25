@@ -69,6 +69,10 @@ var _splash: CPUParticles3D
 var _wake_mi := MeshInstance3D.new()
 const WAKE_ROWS := 72
 const WAKE_LIFE := 3.6
+## How much of the water's own speed carries a wake mark up the face. It leaves the tail with the water (so it
+## lines up with the board), then settles to this. At 1 it all washes over the back and away from your line.
+const WAKE_CARRY := 0.10
+const WAKE_SETTLE := 0.12
 ## Where the board has been, newest first. The shader puts it on the water. See shaders/wake.gdshader.
 var _wa := PackedVector4Array()
 var _wb := PackedVector4Array()
@@ -77,6 +81,9 @@ var _wake_t := 0.0
 var _wake_v := 0.0
 var _wake_wave: Wave
 var _wake_flip := 0
+var _wake_prone := false
+var _wake_last := Vector3.ZERO
+var _body_mat: ShaderMaterial
 var _wake_mat := ShaderMaterial.new()
 var _board_mat := ShaderMaterial.new()
 var _spray_mats: Array[StandardMaterial3D] = []
@@ -659,6 +666,7 @@ func _load_rig() -> void:
 	_body.skeleton = NodePath("..")
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://shaders/body.gdshader")
+	_body_mat = mat
 	mat.set_shader_parameter("hide_t", preload("res://assets/tex/hide.png"))
 	mat.set_shader_parameter("skin_t", preload("res://assets/tex/skin.png"))
 	_body.material_override = mat
@@ -716,9 +724,13 @@ func _fx(sim: BoardSim, p: Vector3, f: Vector3, up: Vector3, right: Vector3, dt:
 ## Leaves the wake on the water, so it gets drawn up the face with it. Paddling, sitting up and moving, or
 ## riding: anything that pushes the board through the water leaves one. In the air there is a gap.
 func _lay_wake(sim: BoardSim, p: Vector3, f: Vector3, dt: float) -> void:
-	if _wake_wave != sim.wave:
+	# Put somewhere else (a new ride): don't draw a line across the wave to get there.
+	var moved := _wake_n > 0 and p.distance_to(_wake_last) > 4.0
+	_wake_last = p
+	if _wake_wave != sim.wave or moved:
 		_wake_wave = sim.wave
 		_wake_n = 0
+	_wake_prone = sim.mode == BoardSim.Mode.PRONE or sim.mode == BoardSim.Mode.WAIT
 	# The water carries every point along. Half of them each frame is plenty.
 	_wake_flip = 1 - _wake_flip
 	for i in _wake_n:
@@ -727,7 +739,7 @@ func _lay_wake(sim: BoardSim, p: Vector3, f: Vector3, dt: float) -> void:
 		if i % 2 == _wake_flip:
 			var lo := sim.wave.point(a.x, a.y - 0.5)
 			var hi := sim.wave.point(a.x, a.y + 0.5)
-			a.y = clampf(a.y - sim.wave.flow_speed((lo.y + hi.y) * 0.5, 0.0) * dt * 2.0 / maxf(0.02, lo.distance_to(hi)), 0.0, Wave.NQ - 1.0)
+			a.y = clampf(a.y - sim.wave.flow_speed((lo.y + hi.y) * 0.5, 0.0) * _wake_carry(a.z) * dt * 2.0 / maxf(0.02, lo.distance_to(hi)), 0.0, Wave.NQ - 1.0)
 		_wa[i] = a
 	while _wake_n > 0 and _wa[_wake_n - 1].z > WAKE_LIFE:
 		_wake_n -= 1
@@ -736,11 +748,16 @@ func _lay_wake(sim: BoardSim, p: Vector3, f: Vector3, dt: float) -> void:
 	var white := 1.0
 	var spread := 0.55
 	var over := sim.speed_water
-	match sim.mode:
+	var mode := sim.mode
+	if mode == BoardSim.Mode.AIR and not sim._real_air and sim.gap < 0.45:
+		# Skipping over chop still throws white water. Only a real jump leaves a gap.
+		mode = BoardSim.Mode.RIDE
+	match mode:
 		BoardSim.Mode.RIDE:
-			strength = smoothstep(1.5, 5.0, over) if sim.gap < 0.10 else 0.0
+			strength = smoothstep(1.5, 5.0, over)
 			width = 0.17 + 0.20 * absf(sim.bank)
-			spread = 0.70 + 0.45 * clampf(over / 12.0, 0.0, 1.0)
+			# Narrow, because it stays on the face with you instead of washing away.
+			spread = 0.26 + 0.20 * clampf(over / 12.0, 0.0, 1.0)
 		BoardSim.Mode.PRONE:
 			# Quieter: a V of ripples, with white only where the hands and feet churn.
 			# Nothing while turning round on the spot.
@@ -785,6 +802,13 @@ func _lay_wake(sim: BoardSim, p: Vector3, f: Vector3, dt: float) -> void:
 		_wb[i] = _wb[_wake_n - 1]
 	_wake_mat.set_shader_parameter("u_a", _wa)
 	_wake_mat.set_shader_parameter("u_b", _wb)
+
+
+## A mark laid by paddling drifts with the water all its life; one laid riding keeps to the line you took.
+func _wake_carry(age: float) -> float:
+	if _wake_prone:
+		return 1.0
+	return WAKE_CARRY + (1.0 - WAKE_CARRY) * exp(-age / WAKE_SETTLE)
 
 
 func _wake_grid() -> ArrayMesh:

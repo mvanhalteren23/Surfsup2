@@ -7,6 +7,7 @@ const Z0 := -1100.0
 const Z1 := 1900.0
 var _hill := FastNoiseLite.new()
 var _peak := FastNoiseLite.new()
+var land_mat := ShaderMaterial.new()
 
 
 func setup() -> void:
@@ -72,7 +73,7 @@ func _land() -> void:
 	arr[Mesh.ARRAY_INDEX] = idx
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var mat := ShaderMaterial.new()
+	var mat := land_mat
 	mat.shader = preload("res://shaders/land.gdshader")
 	mat.set_shader_parameter("noise_t", preload("res://assets/tex/foam.png"))
 	var mi := MeshInstance3D.new()
