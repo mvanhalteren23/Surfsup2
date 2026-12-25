@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, shadows_disabled, depth_draw_never;
 #include "res://shaders/wave_shape.gdshaderinc"
+#include "res://shaders/water_fx.gdshaderinc"
 // The board's wake, laid on the wave by the graphics chip: churned white behind the tail that breaks into
 // lace, and a V of small waves running out to both sides. UV.x = row (0 at the board), UV.y = -1..1 across.
 const int ROWS = 72;
@@ -14,6 +15,7 @@ uniform vec3 tint : source_color = vec3(1.0);
 uniform vec3 dark : source_color = vec3(0.01, 0.12, 0.16);
 varying vec4 v_w;
 varying float v_half;
+varying vec3 v_p;
 
 vec3 at(float z, float q) {
 	float t; float h;
@@ -42,6 +44,7 @@ void vertex() {
 	vec3 cam = (inverse(MODEL_MATRIX) * vec4(CAMERA_POSITION_WORLD, 1.0)).xyz;
 	p += n * 0.03 + normalize(cam - p) * 0.14;
 	VERTEX = p;
+	v_p = p;
 	v_w = vec4(a.z / u_life, a.w, b.y, b.z);
 	v_half = hw;
 }
@@ -67,10 +70,13 @@ void fragment() {
 	float trough = exp(-pow((x - 0.62) / 0.10, 2.0));
 	float ripple = sin(v_w.z * 5.2 - m * 2.6 + f1.g * 2.0) * smoothstep(0.80, 0.55, x) * smoothstep(0.06, 0.25, age);
 	float grow = smoothstep(0.0, 0.10, age) * live;
-	float light = clamp(crest * mix(0.45, 1.0, f1.r) + max(ripple, 0.0) * 0.30, 0.0, 1.0) * grow * mix(0.65, 1.0, f2.g);
-	float shade = clamp(trough * 0.60 + max(-ripple, 0.0) * 0.30, 0.0, 1.0) * grow;
+	float light = clamp(crest * mix(0.25, 0.75, f1.r) + max(ripple, 0.0) * 0.30, 0.0, 1.0) * grow * mix(0.65, 1.0, f2.g);
+	float shade = clamp(trough * 0.34 + max(-ripple, 0.0) * 0.20, 0.0, 1.0) * grow;
 	float ra = max(light, shade);
 	vec3 rc = mix(dark, tint * 0.92, light / max(light + shade, 1e-3));
 	ALPHA = clamp(foam * 0.95 + ra * (1.0 - foam), 0.0, 1.0);
 	ALBEDO = mix(rc, tint * mix(0.74, 1.06, f2.g), foam / max(foam + ra * (1.0 - foam), 1e-3));
+	// Lumps in the white water catch the light.
+	ALBEDO *= 1.0 + (f2.b - 0.5) * 0.55 * foam;
+	FOG = fx_air(CAMERA_POSITION_WORLD, v_p, 0.6);
 }

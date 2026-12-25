@@ -5,12 +5,15 @@ extends MeshInstance3D
 var _mat := ShaderMaterial.new()
 ## Other materials drawn on this water (the wake). They get the same shape and time.
 var followers: Array[ShaderMaterial] = []
+## Every material that uses shaders/water_fx.gdshaderinc. Same sun, haze, mist and clock for all.
+var fx: Array[ShaderMaterial] = []
 
 
 func setup(w: Wave) -> void:
 	_mat.shader = preload("res://shaders/wave.gdshader")
 	_mat.set_shader_parameter("water_t", preload("res://assets/tex/water.png"))
 	_mat.set_shader_parameter("foam_t", preload("res://assets/tex/foam.png"))
+	fx.append(_mat)
 	mesh = _grid()
 	material_override = _mat
 	custom_aabb = AABB(Vector3(-900, -30, -600), Vector3(1800, 80, 1500))
@@ -26,6 +29,7 @@ func set_wave(w: Wave) -> void:
 	_share("u_speed", w.speed)
 	_share("u_shift", w.shift)
 	_share("u_chop", w.chop)
+	share_fx("fx_speed", w.speed)
 	_mat.set_shader_parameter("u_wind", w.wind)
 
 
@@ -33,6 +37,25 @@ func _share(k: String, v: Variant) -> void:
 	_mat.set_shader_parameter(k, v)
 	for m in followers:
 		m.set_shader_parameter(k, v)
+
+
+func share_fx(k: String, v: Variant) -> void:
+	for m in fx:
+		m.set_shader_parameter(k, v)
+
+
+## The picture of the surfer in the water, or null when it is not being drawn.
+func set_mirror(t: Texture2D) -> void:
+	_mat.set_shader_parameter("mirror_t", t)
+	_mat.set_shader_parameter("u_mirror", 1.0 if t != null else 0.0)
+
+
+## Where the board is, for its shadow and reflection on the water.
+func set_board(p: Vector3, f: Vector3, n: Vector3, gap: float) -> void:
+	_mat.set_shader_parameter("u_board", p)
+	_mat.set_shader_parameter("u_board_f", f)
+	_mat.set_shader_parameter("u_board_n", n)
+	_mat.set_shader_parameter("u_board_gap", maxf(0.0, gap))
 
 
 ## Waves behind this one: Vector2(offset, height), nearest first.
@@ -57,11 +80,14 @@ func set_rain(r: float, gale: float) -> void:
 func set_light(dir: Vector3, sun: Color, amb: Color) -> void:
 	_mat.set_shader_parameter("u_sun_dir", dir)
 	_mat.set_shader_parameter("u_sun", Vector3(sun.r, sun.g, sun.b))
+	share_fx("fx_sun_dir", dir)
+	share_fx("fx_sun", Vector3(sun.r, sun.g, sun.b))
 	_mat.set_shader_parameter("u_amb", Vector3(amb.r, amb.g, amb.b))
 
 
 func sync(time: float, rider: Vector3) -> void:
 	_share("u_time", time)
+	share_fx("fx_time", time)
 	# Snap to the grid so vertices don't crawl over the wave.
 	_mat.set_shader_parameter("u_center_z", snappedf(rider.z, 0.5))
 	var r := rider + Vector3.UP * 0.6

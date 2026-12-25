@@ -238,11 +238,25 @@ func _process(_d: float) -> bool:
 		if i % 25 == 0: _g.sim.stroke(true)
 		_g._process(DT)
 	ok(_g.rider._wake_mi.visible and _g.rider._wake_n > 15, "paddling leaves a wake (%d marks)" % _g.rider._wake_n)
-	_g.sim.start_riding(20.0, 0.5, 9.0); _g.rider.clear_wake(); _g._guide(DT); press(0, true, Vector2(200, 450)); var seen_score := false
+	_g.sim.start_riding(20.0, 0.5, 9.0); _g.rider.clear_wake(); _g._guide(DT); press(0, true, Vector2(200, 450)); var seen_score := false; var seen_mirror := false; var _path: Array[Vector3] = []
 	for i in 240:
-		drag(0, Vector2(200, 450) + updown.call(i * DT) * 85.0); _g.touch._process(DT); _g._process(DT)
+		drag(0, Vector2(200, 450) + updown.call(i * DT) * 85.0); _g.touch._process(DT); _g._process(DT); _path.append(_g.sim.pos)
+		seen_mirror = seen_mirror or (_g.mirror._on and _g.sim.mode == BoardSim.Mode.RIDE)
 		seen_score = seen_score or (_g.score.total() > 60 and _g.hud._score.visible)
 	ok(_g.rider._wake_n > 25, "riding leaves a wake (%d marks)" % _g.rider._wake_n)
+	var near_line := 0; var marks := 0; var gaps := 0; var r_ = _g.rider
+	for i in range(1, r_._wake_n):
+		var a: Vector4 = r_._wa[i]
+		if a.z > 2.5: break
+		marks += 1
+		if a.w <= 0.0: gaps += 1
+		var at: Vector3 = _g.lineup.wave.point(a.x, a.y); var best_d := 99.0
+		for q: Vector3 in _path: best_d = minf(best_d, q.distance_to(at))
+		if best_d < 3.2: near_line += 1
+	ok(marks > 25 and near_line > marks * 0.8, "the wake follows the line you rode (%d of %d marks)" % [near_line, marks])
+	ok(r_._wa[0].w <= 0.0 or _g.lineup.wave.point(r_._wa[0].x, r_._wa[0].y).distance_to(_g.sim.pos) < 1.4, "the wake starts at the board")
+	ok(gaps < marks * 0.35, "small skips don't cut the wake (%d gaps)" % gaps)
+	ok(seen_mirror, "the surfer is mirrored in the water while riding")
 	ok(seen_score, "the score climbs while you ride (%d)" % _g.score.total())
 	press(0, false, Vector2(200, 450)); _g.sim.wipe("TEST")
 	for i in 130: _g._process(DT)

@@ -32,6 +32,7 @@ xvfb-run godot --rendering-method mobile --script tools/anim_strip.gd -- build/a
 xvfb-run godot --rendering-method mobile --script tools/lookbook.gd -- build/look     # menu and turntable of every character
 godot --headless --script tools/daily_check.gd -- 90 v    # surfs 90 days of daily waves: catchable? fair?
 godot --headless --script tools/tip_check.gd              # how long the balance bar can be held, and how often it storms
+xvfb-run godot --rendering-method mobile --script tools/look_shots.gd -- build/wx         # each kind of weather, and what a frame costs
 python3 tools/make_textures.py [name ...]             # rebake ocean, foam, clouds, spray, hides
 python3 tools/make_characters.py ...                 # resculpt the characters (steps are at the top of the file)
 python3 tools/make_sounds.py                         # rebuild every sound

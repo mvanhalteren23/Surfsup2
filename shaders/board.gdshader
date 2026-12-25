@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://shaders/water_fx.gdshaderinc"
 // Glassed foam: resin shine, wooden stringer, sprayed nose and rails, wax, grooved pad.
 // UV = metres across, 0 nose .. 1 tail. COLOR.r 1 = deck, 0 = bottom; COLOR.g 1 = board, 0 = fins.
 uniform vec3 nose : source_color = vec3(0.9, 0.4, 0.15);
@@ -37,4 +38,13 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = mix(0.18, r, COLOR.g);
 	SPECULAR = 0.55;
+	// Edge light off the sea and sun, and the net of light the water throws up onto you.
+	vec3 wn_ = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 wp_ = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float edge_ = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
+	float to_sun_ = 0.25 + 0.75 * smoothstep(-0.3, 0.7, dot(wn_, fx_sun_dir));
+	EMISSION = fx_sun * edge_ * to_sun_ * 0.07;
+	float under_ = smoothstep(0.35, -0.7, wn_.y);
+	if (under_ > 0.02) EMISSION += ALBEDO * fx_sun * vec3(0.75, 1.0, 0.95) * under_ * fx_caustic(vec2(wp_.x + wp_.y + fx_speed * fx_time, wp_.z) / 2.6, fx_time * 0.9 + 4.0) * 0.45;
+	FOG = fx_air(CAMERA_POSITION_WORLD, wp_, 0.6);
 }

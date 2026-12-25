@@ -11,6 +11,9 @@ uniform vec3 ground : source_color = vec3(0.02, 0.10, 0.14);
 uniform float sun_low = 0.0;
 // 0 = the clouds as baked, 1 = a solid lid of dark, torn cloud.
 uniform float overcast = 0.0;
+// Mist lying on the sea, seen edge-on along the horizon.
+uniform vec3 haze_col : source_color = vec3(0.7, 0.78, 0.84);
+uniform float mist = 0.0;
 uniform sampler2D billow : filter_linear_mipmap, repeat_enable;
 uniform sampler2D clouds : filter_linear, repeat_enable;
 
@@ -56,5 +59,6 @@ void sky() {
 		// Only reflections ever look down here.
 		col = mix(hz * 0.8, ground, smoothstep(0.0, -0.10, d.y));
 	}
+	col = mix(col, haze_col + sun_col * pow(s, 14.0) * 0.20, clamp(mist, 0.0, 0.9) * exp(-abs(d.y) * 26.0));
 	COLOR = col;
 }
